@@ -31,6 +31,15 @@ The build runs on GitHub Actions only. When the edits are done, commit them and 
 that the workflow there builds the mod, then report what the run did. Do not leave the work
 sitting on the device when the owner asked for it to be built.
 
+## 4. Every change is pushed and rebuilt on GitHub
+
+After **every** code change (Android or backend), commit it and push to
+`https://github.com/clousx0-jpg/app` so GitHub Actions rebuilds the app.
+For backend/API changes, also run the `Deploy Pigeon Reels API` workflow
+(`workflow_dispatch`) after the push so the Worker is redeployed.
+Never leave an edited file unpushed, and never skip the API deploy when
+backend files changed.
+
 ## Arabic
 
 - **القاعدة صفر**: رد دائمًا على المالك بالعربية، في كل رسالة وفي كل مهمة. الأسماء والمسارات
@@ -39,3 +48,7 @@ sitting on the device when the owner asked for it to be built.
 - **القاعدة الثانية**: لا تنزّل أي شيء يتجاوز حجمه 30 ميجابايت إلا بعد طلب إذن المالك أولًا.
 - **القاعدة الثالثة**: البناء يتم على GitHub فقط، وعند الانتهاء من التعديلات تُرفع إلى GitHub
   ليتم البناء هناك.
+- **القاعدة الرابعة**: بعد أي تعديل على الكود (أندرويد أو باكند) تُرفع التغييرات فورًا إلى
+  `https://github.com/clousx0-jpg/app` ليُعاد بناء التطبيق على GitHub Actions. وعند تعديل
+  الباكند/الـ API تُشغَّل أيضًا مهمة `Deploy Pigeon Reels API` بعد الرفع ليُعاد نشر الـ Worker.
+  لا تترك أي ملف معدّل بدون رفع، ولا تتخطَّ نشر الـ API عند تغيير ملفات الباكند.
