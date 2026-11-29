@@ -43,4 +43,3 @@ docs/ANDROID.md     البنية، المشاركة، Firebase، وطريقة ا
 - التجاوز وقت البناء فقط عبر `android/local.properties`
   (`pigeon.igUserId` و`pigeon.igAccessToken`).
 - التفاصيل الكاملة في [`docs/ANDROID.md`](docs/ANDROID.md).
-"# app" 
