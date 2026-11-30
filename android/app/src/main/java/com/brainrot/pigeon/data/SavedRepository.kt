@@ -56,21 +56,25 @@ class SavedRepository(
     private val syncLock = Mutex()
 
     /**
-     * ريلز نُشرت فعلاً وتجب ألا تعود للشبكة، حتى لو تأخر الخادم في مسح سجلها.
-     * مصدرها ردّ `publish-now` أو سجل الخادم بعد النشر.
+     * ريلز وصل النشر فيها إلى مرحلة مؤكدة ويجب إبقاؤها ظاهرة حتى يكتمل التنظيف.
+     * نتابعها من Firebase/الخادم ولا نحذفها محلياً قبل تأكيد التنظيف.
      */
-    private val finishedIds = mutableSetOf<String>()
+    private val cleanupWatchIds = mutableSetOf<String>()
 
-    /** معرّفات ظهرت لها علامة النشر مرة واحدة: لا نعيد الأنيميشن كل مزامنة. */
+    /** معرّفات ظهرت لها علامة خروج مرة واحدة: لا نعيد الأنيميشن كل مزامنة. */
     private val exitedIds = mutableSetOf<String>()
 
     private val _publishedExits = MutableSharedFlow<SavedItem>(extraBufferCapacity = 16)
+    private val _cleanupExits = MutableSharedFlow<SavedItem>(extraBufferCapacity = 16)
 
     /**
-     * الريلز التي نُشرت للتوّ. تُبثّ قبل إزالتها من القائمة حتى تعرض الشبكة
+     * الريلز التي نُشرت للتوّ. تُبثّ قبل حذفها من القائمة حتى تعرض الشبكة
      * علامة الصح وأنيميشن الاختفاء بدل أن تختفي الخانة فجأة.
      */
     val publishedExits: SharedFlow<SavedItem> = _publishedExits.asSharedFlow()
+
+    /** ريلز اكتمل تنظيفها على الخادم؛ تعرض الشبكة تأكيد التنظيف ثم تختفي. */
+    val cleanupExits: SharedFlow<SavedItem> = _cleanupExits.asSharedFlow()
 
     val items: Flow<List<SavedItem>> = context.savedStore.data.map { prefs ->
         decode(prefs[SAVED_ITEMS_KEY])
@@ -151,23 +155,28 @@ class SavedRepository(
     }
 
     /** ينشر الريل الآن: الخادم يلغي العدّاد ثم يكمل بخطوات النشر العادية. */
-    suspend fun publishNow(item: SavedItem): Result<Unit> = archive.publishNow(item.id)
+    suspend fun publishNow(item: SavedItem): Result<PublishActionStatus> = archive.publishNow(item.id)
 
     /**
-     * بعد رد الخادم بأن النشر نجح: الريل يخرج فوراً من الشبكة ومن التخزين
-     * المحلي، مع علامة صح واحدة، ولا يعود إليها بعد إعادة المزامنة.
+     * بعد رد الخادم بأن النشر نجح: نُبقي الريل ظاهراً في الشبكة لمتابعة التنظيف،
+     * ولا نحذفه محلياً الآن. الخروج من الشبكة يحدث فقط بعد تأكيد اكتمال التنظيف.
      */
-    suspend fun markPublished(item: SavedItem) = syncLock.withLock {
-        finishedIds += item.id
+    suspend fun markPublished(item: SavedItem, state: String = ScheduleSlots.STATE_PUBLISHED) = syncLock.withLock {
+        cleanupWatchIds += item.id
         val moment = System.currentTimeMillis()
-        val schedule = (item.schedule ?: PublishSchedule()).copy(
-            state = ScheduleSlots.STATE_PUBLISHED,
-            publishedAt = item.schedule?.publishedAt?.takeIf { it > 0L } ?: moment,
-        )
-        if (exitedIds.add(item.id)) {
-            _publishedExits.tryEmit(item.copy(schedule = schedule))
+        context.savedStore.edit { prefs ->
+            val next = decode(prefs[SAVED_ITEMS_KEY]).map { current ->
+                if (current.id != item.id) return@map current
+                val base = current.schedule ?: item.schedule ?: PublishSchedule()
+                val schedule = base.copy(
+                    state = state.ifBlank { ScheduleSlots.STATE_PUBLISHED },
+                    publishedAt = base.publishedAt.takeIf { it > 0L } ?: moment,
+                    cleanupActive = state == ScheduleSlots.STATE_CLEANING || base.cleanupActive,
+                )
+                current.copy(schedule = schedule)
+            }
+            prefs[SAVED_ITEMS_KEY] = json.encodeToString(next)
         }
-        delete(item.id)
     }
 
     /**
@@ -247,54 +256,73 @@ class SavedRepository(
         var toArchive: List<SavedItem> = emptyList()
         val localBefore = readLocal()
 
-        // الريلز التي نجح نشرها تُحذف من القائمة ومن Firebase. نتحقق من الموعد
-        // نفسه (publishedAt) أو من الحالة، حتى لو تأخر تحديث سجل الريل.
-        val publishedIds = buildSet {
+        // أي ريل في طور النشر/التنظيف/تم نشره يجب أن يبقى ظاهراً حتى نؤكد التنظيف.
+        val activePublishIds = buildSet {
             remoteSchedules.forEach { (id, schedule) ->
-                if (schedule.isPublished) add(id)
+                if (schedule.isPublished || schedule.isPublishing) add(id)
             }
             localBefore.forEach { item ->
-                if (item.schedule?.isPublished == true) add(item.id)
+                val schedule = item.schedule
+                if (schedule?.isPublished == true || schedule?.isPublishing == true) add(item.id)
             }
+            addAll(cleanupWatchIds)
         }
-        // المنشور يخرج نهائياً: ما رآه الخادم منشوراً، وما أكّده رد النشر هنا.
-        val doneIds = publishedIds + finishedIds
 
-        // الإبلاغ مرة واحدة لكل ريل قبل الكتابة: الشبكة تعلّم الخانة ثم يصلها
-        // الحذف، ولا يتكرر الأنيميشن مع كل لقطة من الخادم.
-        localBefore.forEach { item ->
-            if (item.id in doneIds && exitedIds.add(item.id)) {
-                _publishedExits.tryEmit(
-                    item.copy(schedule = remoteSchedules[item.id] ?: item.schedule),
+        // التنظيف مؤكد عندما تختفي سجلات Firebase للريل الذي كنا نتابعه. الـWorker
+        // لا يحذف السجلات إلا بعد حذف ملف R2 والتأكد من غيابه.
+        val cleanedIds = activePublishIds.filterTo(mutableSetOf()) { id ->
+            id !in remoteIds && id !in remoteSchedules.keys
+        }
+
+        cleanedIds.forEach { id ->
+            cleanupWatchIds -= id
+            val localItem = localBefore.firstOrNull { it.id == id } ?: return@forEach
+            if (exitedIds.add("cleanup:$id")) {
+                val schedule = (localItem.schedule ?: PublishSchedule()).copy(
+                    state = ScheduleSlots.STATE_PUBLISHED,
+                    cleanupActive = false,
+                    cleanupR2Deleted = true,
+                    cleanupRecordsPresent = false,
+                    cleanupError = null,
                 )
+                _cleanupExits.tryEmit(localItem.copy(schedule = schedule))
             }
         }
 
-        val liveRemote = remoteItems.filterNot { it.id in doneIds }
+        val liveRemote = remoteItems.filterNot { it.id in cleanedIds }
 
         context.savedStore.edit { prefs ->
-            val local = decode(prefs[SAVED_ITEMS_KEY]).filterNot { it.id in doneIds }
+            val local = decode(prefs[SAVED_ITEMS_KEY]).filterNot { it.id in cleanedIds }
             val localById = local.associateBy { it.id }
             // فقط ما فشل رفعه يُعاد رفعه: السجل الذي رُفع ثم اختفى من الخادم
-            // حُذف هناك (بعد النشر أو يدوياً) ولا يجوز أن يعود للحياة.
-            pending = local.filter { it.url != null && !it.registered }
+            // حُذف هناك (بعد النشر أو يدوياً) ولا يجوز أن يعود للحياة، إلا إذا
+            // كان في طور نشر/تنظيف نتابعه حتى نعرض تأكيد التنظيف.
+            pending = local.filter { it.url != null && !it.registered && it.id !in activePublishIds }
 
             // LinkedHashMap: سجلات Firebase أولاً ثم ما هو محلي فقط.
             val merged = LinkedHashMap<String, SavedItem>()
             liveRemote.forEach { item ->
                 val schedule = remoteSchedules[item.id] ?: localById[item.id]?.schedule
+                if (schedule?.isPublished == true || schedule?.isPublishing == true) {
+                    cleanupWatchIds += item.id
+                }
                 merged[item.id] = item.copy(registered = true, schedule = schedule)
             }
             local.forEach { item ->
-                if (item.id in doneIds) return@forEach
-                // مسجّل في الخادم ثم غاب منه = حُذف بعد النشر: يُمحى من الجهاز.
-                if (item.registered && item.id !in remoteIds) return@forEach
-                val existing = merged[item.id]
+                if (item.id in cleanedIds) return@forEach
                 val schedule = remoteSchedules[item.id] ?: item.schedule
+                val watched = item.id in activePublishIds ||
+                    schedule?.isPublished == true ||
+                    schedule?.isPublishing == true
+                if (watched) cleanupWatchIds += item.id
+                // مسجّل في الخادم ثم غاب منه = حُذف بعد النشر/يدوياً: يُمحى من الجهاز،
+                // إلا ريلز النشر/التنظيف التي نُبقيها ظاهرة حتى تأكيد التنظيف.
+                if (item.registered && item.id !in remoteIds && !watched) return@forEach
+                val existing = merged[item.id]
                 if (existing == null) {
                     merged[item.id] = item.copy(schedule = schedule)
                 } else {
-                    merged[item.id] = existing.copy(schedule = existing.schedule ?: schedule)
+                    merged[item.id] = existing.copy(schedule = mergeSchedule(existing.schedule, schedule))
                 }
             }
 
@@ -306,6 +334,7 @@ class SavedRepository(
                 it.url != null &&
                     it.registered &&
                     isArchivable(it.url) &&
+                    !activePublishIds.contains(it.id) &&
                     (it.archiveState == null || (it.archiveState == "failed" && it.downloadUrl.isNullOrBlank()))
             }
 
@@ -329,6 +358,41 @@ class SavedRepository(
     /** الموعد نفسه إن كان ما زال مستقبلاً، وإلا null. */
     private fun PublishSchedule.future(): PublishSchedule? =
         takeIf { at > System.currentTimeMillis() + 60_000L }
+
+    /**
+     * يدمج حالتين لنفس الريل بدون فقدان معلومات التنظيف الحية. لقطة الخادم أغنى
+     * أثناء النشر/التنظيف؛ Firebase قد يصل متأخراً لكن يبقى مصدراً رسمياً للحالة.
+     */
+    private fun mergeSchedule(existing: PublishSchedule?, incoming: PublishSchedule?): PublishSchedule? {
+        if (existing == null) return incoming
+        if (incoming == null) return existing
+        val incomingRich = incoming.stageAt > 0L || incoming.cleanupAt > 0L ||
+            incoming.cleanupActive || incoming.cleanupR2Deleted || !incoming.cleanupRecordsPresent ||
+            !incoming.cleanupError.isNullOrBlank()
+        val existingRich = existing.stageAt > 0L || existing.cleanupAt > 0L ||
+            existing.cleanupActive || existing.cleanupR2Deleted || !existing.cleanupRecordsPresent ||
+            !existing.cleanupError.isNullOrBlank()
+        val preferIncoming = incoming.state != existing.state || incomingRich || !existingRich
+        val base = if (preferIncoming) incoming else existing
+        val other = if (preferIncoming) existing else incoming
+        return base.copy(
+            at = if (base.at > 0L) base.at else other.at,
+            timezone = base.timezone.ifBlank { other.timezone },
+            error = base.error ?: other.error,
+            attempts = maxOf(base.attempts, other.attempts),
+            containerId = base.containerId ?: other.containerId,
+            mediaId = base.mediaId ?: other.mediaId,
+            publishedAt = maxOf(base.publishedAt, other.publishedAt),
+            stageAt = maxOf(base.stageAt, other.stageAt),
+            cleanupAt = maxOf(base.cleanupAt, other.cleanupAt),
+            manualPublish = base.manualPublish || other.manualPublish,
+            publishSource = base.publishSource ?: other.publishSource,
+            cleanupError = base.cleanupError ?: other.cleanupError,
+            cleanupActive = base.cleanupActive || other.cleanupActive,
+            cleanupR2Deleted = base.cleanupR2Deleted || other.cleanupR2Deleted,
+            cleanupRecordsPresent = base.cleanupRecordsPresent && other.cleanupRecordsPresent,
+        )
+    }
 
     /**
      * يضمن أن الريل مؤرشف في R2 ثم ينزّله إلى Downloads على الجهاز.

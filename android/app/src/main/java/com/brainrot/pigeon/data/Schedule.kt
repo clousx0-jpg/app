@@ -26,6 +26,14 @@ data class PublishSchedule(
     val containerId: String? = null,
     val mediaId: String? = null,
     val publishedAt: Long = 0L,
+    val stageAt: Long = 0L,
+    val cleanupAt: Long = 0L,
+    val manualPublish: Boolean = false,
+    val publishSource: String? = null,
+    val cleanupError: String? = null,
+    val cleanupActive: Boolean = false,
+    val cleanupR2Deleted: Boolean = false,
+    val cleanupRecordsPresent: Boolean = true,
 )
 
 /** الريل نُشر فعلاً على إنستغرام: يُحذف من القائمة بعدها. */

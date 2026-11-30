@@ -38,6 +38,15 @@ data class ArchiveStatus(
     val error: String? = null,
 )
 
+/** حالة التنظيف كما يعيدها الخادم داخل لقطة المواعيد. */
+@Serializable
+data class ServerCleanup(
+    val active: Boolean = false,
+    val r2Deleted: Boolean = false,
+    val recordsPresent: Boolean = true,
+    val error: String? = null,
+)
+
 /**
  * موعد ريل واحد كما يعيده الخادم: الوقت المتبقي محسوب بساعة الخادم، والحالة
  * حقيقية من سلسلة النشر. التطبيق يعرضها ولا يحسبها.
@@ -51,6 +60,13 @@ data class ServerSchedule(
     val publishedAt: Long = 0L,
     val mediaId: String? = null,
     val order: Int = 0,
+    val stageAt: Long = 0L,
+    val cleanupAt: Long = 0L,
+    val attempts: Int = 0,
+    val manualPublish: Boolean = false,
+    val publishSource: String? = null,
+    val cleanupError: String? = null,
+    val cleanup: ServerCleanup? = null,
 )
 
 /** ريل يخرج إلى إنستغرام الآن على الخادم. */
@@ -80,6 +96,14 @@ private data class ScheduleReply(
     val serverTime: Long = 0L,
     val remainingMs: Long = 0L,
     val shifted: Boolean = false,
+    val error: String? = null,
+)
+
+/** نتيجة طلب "انشر الآن" كما يقرّرها الخادم. */
+@Serializable
+data class PublishActionStatus(
+    val ok: Boolean = false,
+    val state: String = "",
     val error: String? = null,
 )
 
@@ -255,8 +279,11 @@ class ReelArchive(
     /**
      * ينشر الريل الآن: يطلب من الخادم إلغاء العدّاد وبدء سلسلة النشر نفسها
      * (نشر، تأكيد، تنظيف) التي تعمل عند صفر العدّاد.
+     *
+     * الخادم قد يعيد 202 مع `ok:false` و`error` عندما يكون إنستغرام ما زال
+     * يعالج الفيديو؛ هذه ليست فشلاً نهائياً بل حالة يجب عرضها من Firebase.
      */
-    suspend fun publishNow(id: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun publishNow(id: String): Result<PublishActionStatus> = withContext(Dispatchers.IO) {
         runCatching {
             if (!configured) throw IOException("the archive service is not configured")
 
@@ -283,9 +310,11 @@ class ReelArchive(
                             ?: "server HTTP ${response.code}",
                     )
                 }
-                // ردّ غير ناجح مع سبب واضح (مثلاً ريل آخر يُنشر الآن).
-                val problem = reply?.takeIf { !it.ok }?.error?.takeIf { it.isNotBlank() }
-                if (problem != null) throw IOException(problem)
+                PublishActionStatus(
+                    ok = reply?.ok == true,
+                    state = reply?.state.orEmpty(),
+                    error = reply?.error?.takeIf { it.isNotBlank() },
+                )
             }
         }
     }

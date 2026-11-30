@@ -96,6 +96,7 @@ import com.brainrot.pigeon.AppContainer
 import com.brainrot.pigeon.R
 import com.brainrot.pigeon.data.AvatarLoader
 import com.brainrot.pigeon.data.PublishSchedule
+import com.brainrot.pigeon.data.isPublishing
 import com.brainrot.pigeon.data.SavedItem
 import com.brainrot.pigeon.data.SchedulePlanner
 import com.brainrot.pigeon.data.SchedulePolicy
@@ -834,8 +835,8 @@ private fun ReelCell(
 }
 
 /**
- * سطر الحالة والعدّاد داخل الخانة. هو المكان الوحيد الذي يقرأ ساعة الخادم،
- * فتقتصر إعادة الرسم كل ثانية على هذا النص بدل الشبكة بأكملها.
+ * حالة النشر الحية داخل الخانة. تقرأ حالة Firebase/الخادم وتعرضها كما هي،
+ * بما في ذلك التنظيف بعد النشر، قبل أن تختفي الخانة بعد تأكيد التنظيف.
  */
 @Composable
 private fun ScheduleStateLine(
@@ -844,35 +845,97 @@ private fun ScheduleStateLine(
     clock: StateFlow<Long>,
 ) {
     val now by clock.collectAsStateWithLifecycle()
+    val stageText = schedule.liveStageText(now)
+    val cleanupText = schedule.cleanupStatusText(now)
+    val detail = buildList {
+        if (schedule.manualPublish && schedule.isPublishingOrPublished()) {
+            add(stringResource(R.string.reel_live_source_manual))
+        }
+        if (schedule.attempts > 1) add(stringResource(R.string.reel_live_attempt, schedule.attempts))
+        cleanupText?.let { add(it) }
+    }.joinToString(" · ")
 
-    Text(
-        text = when {
-            // النص يتبع حالة الخادم: لا "publishing" من تقدير التطبيق. النشر
-            // المؤكد يظهر منشوراً حتى لو تأخر الخادم في تنظيف سجله.
-            schedule.state == ScheduleSlots.STATE_PUBLISHED || schedule.publishedAt > 0L ->
-                stringResource(R.string.schedule_published)
-
-            schedule.isPublishing -> stringResource(R.string.reel_countdown_now)
-
-            schedule.state == ScheduleSlots.STATE_FAILED ||
-                schedule.state == ScheduleSlots.STATE_UNVERIFIED ->
-                stringResource(R.string.schedule_failed)
-
-            scheduledAt > now -> stringResource(
-                R.string.reel_countdown,
-                ScheduleSlots.formatCountdown(scheduledAt - now),
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (schedule.isPublishingOrPublished() || schedule.isActiveLiveState(now)) {
+            Text(
+                text = stringResource(R.string.reel_live_title),
+                color = Accent.copy(alpha = 0.95f),
+                fontSize = 7.sp,
+                lineHeight = 8.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
             )
-
-            else -> stringResource(R.string.reel_state_waiting)
-        },
-        color = Color.White.copy(alpha = 0.9f),
-        fontSize = 9.sp,
-        fontWeight = FontWeight.Medium,
-        textAlign = TextAlign.Center,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
+        }
+        Text(
+            text = stageText,
+            color = Color.White.copy(alpha = 0.94f),
+            fontSize = 8.sp,
+            lineHeight = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (detail.isNotBlank()) {
+            Text(
+                text = detail,
+                color = Color.White.copy(alpha = 0.72f),
+                fontSize = 7.sp,
+                lineHeight = 9.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
+
+@Composable
+private fun PublishSchedule.liveStageText(now: Long): String = when {
+    state == ScheduleSlots.STATE_CLEANING -> stringResource(R.string.reel_live_stage_cleaning)
+    state == ScheduleSlots.STATE_PUBLISHED || publishedAt > 0L ->
+        stringResource(R.string.reel_live_stage_published)
+    state == ScheduleSlots.STATE_VERIFYING -> stringResource(R.string.reel_live_stage_verifying)
+    state == ScheduleSlots.STATE_PUBLISHING -> stringResource(R.string.reel_live_stage_publishing)
+    state == ScheduleSlots.STATE_PREPARED -> stringResource(R.string.reel_live_stage_prepared)
+    state == ScheduleSlots.STATE_PREPARING -> stringResource(R.string.reel_live_stage_preparing)
+    state == ScheduleSlots.STATE_CREATING -> stringResource(R.string.reel_live_stage_creating)
+    state == ScheduleSlots.STATE_UNVERIFIED -> stringResource(R.string.reel_live_stage_unverified)
+    state == ScheduleSlots.STATE_FAILED -> stringResource(R.string.reel_live_stage_failed)
+    at > now -> stringResource(
+        R.string.reel_countdown,
+        ScheduleSlots.formatCountdown(at - now),
+    )
+    else -> stringResource(R.string.reel_live_stage_scheduled)
+}
+
+@Composable
+private fun PublishSchedule.cleanupStatusText(now: Long): String? {
+    val cleanupErr = cleanupError?.takeIf { it.isNotBlank() }
+    return when {
+        cleanupErr != null && state != ScheduleSlots.STATE_CLEANING ->
+            stringResource(R.string.reel_live_cleanup_error, cleanupErr)
+        state == ScheduleSlots.STATE_CLEANING && cleanupAt > now ->
+            stringResource(R.string.reel_live_cleanup_pending)
+        state == ScheduleSlots.STATE_CLEANING && cleanupR2Deleted && cleanupRecordsPresent ->
+            stringResource(R.string.reel_live_cleanup_checking)
+        state == ScheduleSlots.STATE_CLEANING ->
+            stringResource(R.string.reel_live_cleanup_running)
+        state == ScheduleSlots.STATE_PUBLISHED && !cleanupRecordsPresent && cleanupR2Deleted ->
+            stringResource(R.string.reel_live_cleanup_done)
+        else -> null
+    }
+}
+
+private fun PublishSchedule.isPublishingOrPublished(): Boolean =
+    isPublishing || state == ScheduleSlots.STATE_PUBLISHED || publishedAt > 0L
+
+private fun PublishSchedule.isActiveLiveState(now: Long): Boolean =
+    isPublishingOrPublished() ||
+        state == ScheduleSlots.STATE_FAILED ||
+        state == ScheduleSlots.STATE_UNVERIFIED ||
+        (at > 0L && at <= now)
 
 /** مثلث تشغيل صغير: "انشر الآن". */
 @Composable
@@ -890,11 +953,11 @@ private fun PublishNowGlyph(color: Color, modifier: Modifier = Modifier) {
     }
 }
 
-/** علامة خروج الخانة: صح أخضر وردي صاعد بعد النشر، أو سلة حمراء بعد الحذف. */
+/** علامة خروج الخانة: تأكيد تنظيف، نشر، أو حذف. */
 @Composable
 private fun ReelExitOverlay(kind: ReelExitKind, modifier: Modifier = Modifier) {
-    val published = kind == ReelExitKind.Published
-    val tint = if (published) Accent else DeleteTint
+    val positive = kind == ReelExitKind.Published || kind == ReelExitKind.CleanupDone
+    val tint = if (positive) Accent else DeleteTint
     val scrim = remember { Animatable(0f) }
     val scale = remember { Animatable(0.5f) }
     val stroke = remember { Animatable(0f) }
@@ -902,7 +965,7 @@ private fun ReelExitOverlay(kind: ReelExitKind, modifier: Modifier = Modifier) {
     LaunchedEffect(kind) {
         launch { scrim.animateTo(1f, tween(170, easing = FastOutSlowInEasing)) }
         launch { scale.animateTo(1f, tween(300, easing = FastOutSlowInEasing)) }
-        if (published) {
+        if (positive) {
             launch {
                 stroke.animateTo(
                     targetValue = 1f,
@@ -910,7 +973,7 @@ private fun ReelExitOverlay(kind: ReelExitKind, modifier: Modifier = Modifier) {
                 )
             }
         }
-        delay(860)
+        delay(if (kind == ReelExitKind.CleanupDone) 1600 else 860)
         scrim.animateTo(0f, tween(240, easing = FastOutSlowInEasing))
     }
 
@@ -929,7 +992,7 @@ private fun ReelExitOverlay(kind: ReelExitKind, modifier: Modifier = Modifier) {
                     .background(tint),
                 contentAlignment = Alignment.Center,
             ) {
-                if (published) {
+                if (positive) {
                     CheckGlyph(
                         progress = stroke.value,
                         color = Color.White,
@@ -942,7 +1005,11 @@ private fun ReelExitOverlay(kind: ReelExitKind, modifier: Modifier = Modifier) {
             Spacer(Modifier.height(5.dp))
             Text(
                 text = stringResource(
-                    if (published) R.string.schedule_published else R.string.reel_deleted,
+                    when (kind) {
+                        ReelExitKind.Published -> R.string.schedule_published
+                        ReelExitKind.CleanupDone -> R.string.reel_live_cleanup_done
+                        ReelExitKind.Deleted -> R.string.reel_deleted
+                    },
                 ),
                 color = Color.White.copy(alpha = scrim.value),
                 fontSize = 8.sp,

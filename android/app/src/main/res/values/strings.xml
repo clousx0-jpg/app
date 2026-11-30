@@ -56,6 +56,25 @@
     <string name="reel_countdown">in %1$s</string>
     <string name="reel_countdown_now">publishing…</string>
     <string name="reel_state_waiting">on the server…</string>
+    <string name="reel_live_title">Firebase live</string>
+    <string name="reel_live_stage_scheduled">Scheduled in Firebase</string>
+    <string name="reel_live_stage_creating">Creating the Instagram container…</string>
+    <string name="reel_live_stage_preparing">Preparing the media on the server…</string>
+    <string name="reel_live_stage_prepared">Ready to publish to Instagram</string>
+    <string name="reel_live_stage_publishing">Publishing to Instagram…</string>
+    <string name="reel_live_stage_published">Published on Instagram</string>
+    <string name="reel_live_stage_verifying">Verifying the publish on Instagram…</string>
+    <string name="reel_live_stage_unverified">Publish needs verification</string>
+    <string name="reel_live_stage_cleaning">Cleaning Firebase and Cloudflare…</string>
+    <string name="reel_live_stage_failed">Publish failed</string>
+    <string name="reel_live_cleanup_pending">Waiting to start cleanup…</string>
+    <string name="reel_live_cleanup_running">Deleting R2 file and Firebase records…</string>
+    <string name="reel_live_cleanup_checking">Checking that cleanup finished…</string>
+    <string name="reel_live_cleanup_done">Cleanup confirmed</string>
+    <string name="reel_live_cleanup_error">Cleanup issue: %1$s</string>
+    <string name="reel_live_source_manual">Manual publish</string>
+    <string name="reel_live_source_schedule">Scheduled publish</string>
+    <string name="reel_live_attempt">Attempt %1$d</string>
 
     <string name="saved_no_app">No app can open this link</string>
     <string name="saved_no_content">Nothing to open</string>

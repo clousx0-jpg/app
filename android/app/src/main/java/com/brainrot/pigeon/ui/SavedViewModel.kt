@@ -31,12 +31,15 @@ data class DownloadUi(
 )
 
 /** العلامة التي تظهر على الخانة قبل اختفائها من الشبكة. */
-enum class ReelExitKind { Published, Deleted }
+enum class ReelExitKind { Published, Deleted, CleanupDone }
 
 private data class ExitMark(val item: SavedItem, val kind: ReelExitKind)
 
 /** مدة بقاء علامة النشر/الحذف على الخانة قبل أن تختفي. */
 private const val EXIT_HOLD_MS = 1_150L
+
+/** مدة إظهار تأكيد اكتمال التنظيف قبل اختفاء الخانة. */
+private const val CLEANUP_EXIT_HOLD_MS = 2_200L
 
 // العدّ التنازلي وحالة النشر من الخادم وحده: نقرأ لقطة `/schedules` كل خمس
 // ثوانٍ، ونحرّك الساعة المعروضة من نفس نقطة وقت الخادم بين لقطة وأخرى.
@@ -51,6 +54,15 @@ private fun ServerSchedule.toSchedule() = PublishSchedule(
     error = error,
     publishedAt = publishedAt,
     mediaId = mediaId,
+    stageAt = stageAt,
+    cleanupAt = cleanupAt,
+    attempts = attempts,
+    manualPublish = manualPublish,
+    publishSource = publishSource,
+    cleanupError = cleanupError,
+    cleanupActive = cleanup?.active == true || state == ScheduleSlots.STATE_CLEANING,
+    cleanupR2Deleted = cleanup?.r2Deleted == true,
+    cleanupRecordsPresent = cleanup?.recordsPresent != false,
 )
 
 /**
@@ -91,16 +103,15 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
             }
             (current + held)
                 .map { item ->
-                    val fromServer = schedules[item.id]?.takeIf { it.at > 0L }
+                    val fromServer = schedules[item.id]?.takeIf { it.at > 0L }?.toSchedule()
                     val moved = pending[item.id]
                     when {
                         moved != null -> item.copy(
-                            schedule = (fromServer?.toSchedule() ?: item.schedule ?: PublishSchedule())
+                            schedule = mergeLiveSchedule(fromServer, item.schedule)
                                 .copy(at = moved, state = ScheduleSlots.STATE_SCHEDULED),
                         )
 
-                        fromServer == null -> item
-                        else -> item.copy(schedule = fromServer.toSchedule())
+                        else -> item.copy(schedule = mergeLiveSchedule(fromServer, item.schedule))
                     }
                 }
                 // الأقرب موعداً أولاً: نفس ترتيب النشر على الخادم، وغير المجدول آخراً.
@@ -153,13 +164,11 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
     val serverNow: StateFlow<Long> = _serverNow.asStateFlow()
 
     init {
-        // قبل المزامنة: نلتقط حدث النشر ونعرض عليه علامة الصح.
         viewModelScope.launch {
-            repository.publishedExits.collect { item ->
-                if (marks.value.containsKey(item.id)) return@collect
-                marks.update { it + (item.id to ExitMark(item, ReelExitKind.Published)) }
+            repository.cleanupExits.collect { item ->
+                marks.update { it + (item.id to ExitMark(item, ReelExitKind.CleanupDone)) }
                 launch {
-                    delay(EXIT_HOLD_MS)
+                    delay(CLEANUP_EXIT_HOLD_MS)
                     marks.update { it - item.id }
                 }
             }
@@ -168,7 +177,7 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
             repository.ensureThumbnails()
             repository.syncFromRemote()
         }
-        // متابعة حيّة: الريل يختفي من الشاشة لحظة حذف الـWorker له بعد النشر.
+        // متابعة حيّة: تغييرات Firebase تصل فوراً وتنعكس على حالة الخانة.
         viewModelScope.launch { repository.observeRemote() }
         // لقطة العدّ التنازلي من الخادم: الوقت المتبقي والحالة لكل ريل.
         viewModelScope.launch {
@@ -260,6 +269,10 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
     /**
      * ينشر الريل الآن: يطلب من الخادم إلغاء العدّاد ثم يمشي الخادم في خطوات
      * النشر العادية نفسها (نشر، تأكيد، تنظيف). لا نشر ولا حساب وقت هنا.
+     *
+     * الخادم قد يعيد 202 مع `ok:false` عندما يكون إنستغرام ما زال يعالج الفيديو؛
+     * هذا ليس فشلاً نهائياً، لذلك نعرض رسالة الخادم ونترك الحالة الحية من Firebase
+     * تتابع النشر والتنظيف على نفس الخانة.
      */
     fun publishNow(item: SavedItem) {
         if (item.schedule == null) return
@@ -268,14 +281,20 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
 
         viewModelScope.launch {
             repository.publishNow(item)
-                // الخادم أكّد النشر: الريل يخرج من الشبكة الآن مع علامة صح،
-                // بدل بقائه "publishing" إلى أن ينتهي الخادم من التنظيف.
-                .onSuccess { repository.markPublished(item) }
+                .onSuccess { status ->
+                    if (status.ok) {
+                        repository.markPublished(item, status.state.ifBlank { ScheduleSlots.STATE_PUBLISHED })
+                    } else if (!status.error.isNullOrBlank()) {
+                        // إنستغرام قد يكون ما زال يعالج: نظهر الرسالة لكن نبقي الريل
+                        // في الشبكة حتى نرى النشر/التنظيف حيّاً من Firebase.
+                        _scheduleError.value = status.error
+                    }
+                }
                 .onFailure { error ->
                     _scheduleError.value = error.message ?: "could not publish now"
                 }
             _publishingIds.update { it - item.id }
-            // الحالة بعد الطلب تأتي من الخادم، لا من التطبيق.
+            // الحالة بعد الطلب تأتي من الخادم/Firebase، لا من التطبيق.
             refreshSchedules()
         }
     }
@@ -345,4 +364,33 @@ private val SavedItem.isProcessing: Boolean
 private fun SavedItem.canReorder(): Boolean {
     val scheduled = schedule ?: return false
     return scheduled.at > 0L && !scheduled.isPublishing
+}
+
+private fun mergeLiveSchedule(server: PublishSchedule?, local: PublishSchedule?): PublishSchedule? {
+    if (server == null) return local
+    if (local == null) return server
+    val serverRich = server.stageAt > 0L || server.cleanupAt > 0L || server.cleanupActive ||
+        server.cleanupR2Deleted || !server.cleanupRecordsPresent || !server.cleanupError.isNullOrBlank()
+    val localRich = local.stageAt > 0L || local.cleanupAt > 0L || local.cleanupActive ||
+        local.cleanupR2Deleted || !local.cleanupRecordsPresent || !local.cleanupError.isNullOrBlank()
+    val preferServer = server.state != local.state || serverRich || !localRich
+    val base = if (preferServer) server else local
+    val other = if (preferServer) local else server
+    return base.copy(
+        at = if (base.at > 0L) base.at else other.at,
+        timezone = base.timezone.ifBlank { other.timezone },
+        error = base.error ?: other.error,
+        attempts = maxOf(base.attempts, other.attempts),
+        containerId = base.containerId ?: other.containerId,
+        mediaId = base.mediaId ?: other.mediaId,
+        publishedAt = maxOf(base.publishedAt, other.publishedAt),
+        stageAt = maxOf(base.stageAt, other.stageAt),
+        cleanupAt = maxOf(base.cleanupAt, other.cleanupAt),
+        manualPublish = base.manualPublish || other.manualPublish,
+        publishSource = base.publishSource ?: other.publishSource,
+        cleanupError = base.cleanupError ?: other.cleanupError,
+        cleanupActive = base.cleanupActive || other.cleanupActive,
+        cleanupR2Deleted = base.cleanupR2Deleted || other.cleanupR2Deleted,
+        cleanupRecordsPresent = base.cleanupRecordsPresent && other.cleanupRecordsPresent,
+    )
 }

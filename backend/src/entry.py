@@ -1534,6 +1534,7 @@ class Default(WorkerEntrypoint):
 
             at = _int_of(schedule, "at")
             state = _stage_of(schedule)
+            cleanup_error = _clean(schedule.get("cleanupError")) or None
             snapshot["reels"][clean_id] = {
                 "at": at,
                 "state": state,
@@ -1542,6 +1543,19 @@ class Default(WorkerEntrypoint):
                 "error": _clean(schedule.get("error")) or None,
                 "publishedAt": _int_of(schedule, "publishedAt"),
                 "mediaId": _clean(schedule.get("mediaId")) or None,
+                "stageAt": _int_of(schedule, "stageAt"),
+                "cleanupAt": _int_of(schedule, "cleanupAt"),
+                "attempts": _int_of(schedule, "attempts"),
+                "manualPublish": _truthy(schedule.get("manualPublish")),
+                "publishSource": _clean(schedule.get("publishSource")) or None,
+                "cleanupError": cleanup_error,
+                "cleanup": {
+                    "active": _truthy(schedule.get("cleanupActive"))
+                    or state == STAGE_CLEANING,
+                    "r2Deleted": _truthy(schedule.get("cleanupR2Deleted")),
+                    "recordsPresent": schedule.get("cleanupRecordsPresent") is not False,
+                    "error": cleanup_error,
+                },
             }
 
             if state in (STAGE_PUBLISHING, STAGE_VERIFYING, STAGE_CLEANING):
@@ -2352,7 +2366,19 @@ class Default(WorkerEntrypoint):
 
         if confirmed is True:
             if not await self._claim(
-                db, path, etag, current, STAGE_CLEANING, {"error": None, "attempts": 0}
+                db,
+                path,
+                etag,
+                current,
+                STAGE_CLEANING,
+                {
+                    "error": None,
+                    "attempts": 0,
+                    "cleanupError": None,
+                    "cleanupActive": True,
+                    "cleanupR2Deleted": False,
+                    "cleanupRecordsPresent": True,
+                },
             ):
                 return state, None
             published_at = _int_of(current, "publishedAt") or moment
@@ -2362,6 +2388,9 @@ class Default(WorkerEntrypoint):
                 {
                     "cleanupAt": published_at + CLEANUP_DELAY_MS,
                     "stageAt": moment,
+                    "cleanupActive": True,
+                    "cleanupR2Deleted": False,
+                    "cleanupRecordsPresent": True,
                     "updatedAt": moment,
                 },
             )
@@ -2489,8 +2518,29 @@ class Default(WorkerEntrypoint):
                 db, path, current, "the archived file is still in R2 after delete"
             )
 
+        await _firebase_patch(
+            db,
+            path,
+            {
+                "cleanupR2Deleted": True,
+                "cleanupRecordsPresent": True,
+                "cleanupError": None,
+                "updatedAt": int(time.time() * 1000),
+            },
+        )
+
         # 4د) بعد التأكد من الحذف فقط: تُمسح معلومات الريل كاملة من Firebase.
         if not await self._forget_reel(db, schedule_id):
+            await _firebase_patch(
+                db,
+                path,
+                {
+                    "cleanupR2Deleted": True,
+                    "cleanupRecordsPresent": True,
+                    "cleanupError": "the file is gone but the database records are still there",
+                    "updatedAt": int(time.time() * 1000),
+                },
+            )
             return STAGE_CLEANING, "the file is gone but the database records are still there"
         return STAGE_PUBLISHED, None
 
@@ -2507,12 +2557,21 @@ class Default(WorkerEntrypoint):
                     "attempts": attempts,
                     "error": error,
                     "cleanupError": error,
+                    "cleanupActive": False,
                     "updatedAt": moment,
                 },
             )
             return STAGE_PUBLISHED, error
         await _firebase_patch(
-            db, path, {"attempts": attempts, "error": error, "updatedAt": moment}
+            db,
+            path,
+            {
+                "attempts": attempts,
+                "error": error,
+                "cleanupError": error,
+                "cleanupActive": True,
+                "updatedAt": moment,
+            },
         )
         return STAGE_CLEANING, error
 

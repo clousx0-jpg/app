@@ -245,6 +245,14 @@ private data class RemoteSchedule(
     val containerId: String? = null,
     val mediaId: String? = null,
     val publishedAt: Long = 0L,
+    val stageAt: Long = 0L,
+    val cleanupAt: Long = 0L,
+    val manualPublish: Boolean = false,
+    val publishSource: String? = null,
+    val cleanupError: String? = null,
+    val cleanupActive: Boolean = false,
+    val cleanupR2Deleted: Boolean = false,
+    val cleanupRecordsPresent: Boolean = true,
 ) {
     fun toSchedule() = PublishSchedule(
         at = at,
@@ -255,5 +263,13 @@ private data class RemoteSchedule(
         containerId = containerId,
         mediaId = mediaId,
         publishedAt = publishedAt,
+        stageAt = stageAt,
+        cleanupAt = cleanupAt,
+        manualPublish = manualPublish,
+        publishSource = publishSource,
+        cleanupError = cleanupError,
+        cleanupActive = cleanupActive || state == ScheduleSlots.STATE_CLEANING,
+        cleanupR2Deleted = cleanupR2Deleted,
+        cleanupRecordsPresent = cleanupRecordsPresent,
     )
 }
