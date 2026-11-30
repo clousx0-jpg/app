@@ -696,6 +696,7 @@ private fun ReelCell(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            if (item.ingest == null) {
             AnimatedVisibility(
                 visible = item.registered,
                 enter = fadeIn(tween(200)) + scaleIn(tween(220), initialScale = 0.6f),
@@ -740,55 +741,59 @@ private fun ReelCell(
                     Text(text = "!", color = ErrorTint, fontSize = 11.sp)
                 }
             }
+            }
         }
 
         // تاريخ النشر في منتصف الخانة: الغلاف خلفية باهتة والنص هو البطل.
-        val schedule = item.schedule
-        val scheduledAt = schedule?.at?.takeIf { it > 0L }
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            if (schedule != null && scheduledAt != null) {
-                Text(
-                    text = ScheduleSlots.formatDate(ScheduleSlots.dateOf(scheduledAt)),
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    lineHeight = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                )
-                Text(
-                    text = ScheduleSlots.formatTime(
-                        ScheduleSlots.timeOf(scheduledAt).hour,
-                        ScheduleSlots.timeOf(scheduledAt).minute,
-                    ),
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-                ScheduleStateLine(
-                    schedule = schedule,
-                    scheduledAt = scheduledAt,
-                    clock = clock,
-                )
-            } else {
-                Text(
-                    text = stringResource(R.string.reel_no_date),
-                    color = Color.White.copy(alpha = 0.7f),
-                    fontSize = 10.sp,
-                    textAlign = TextAlign.Center,
-                )
+        // أثناء إضافة المشاركة نُخفي المحتوى العادي كي لا يتداخل مع قائمة الخطوات.
+        if (item.ingest == null) {
+            val schedule = item.schedule
+            val scheduledAt = schedule?.at?.takeIf { it > 0L }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (schedule != null && scheduledAt != null) {
+                    Text(
+                        text = ScheduleSlots.formatDate(ScheduleSlots.dateOf(scheduledAt)),
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                    )
+                    Text(
+                        text = ScheduleSlots.formatTime(
+                            ScheduleSlots.timeOf(scheduledAt).hour,
+                            ScheduleSlots.timeOf(scheduledAt).minute,
+                        ),
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                    ScheduleStateLine(
+                        schedule = schedule,
+                        scheduledAt = scheduledAt,
+                        clock = clock,
+                    )
+                } else {
+                    Text(
+                        text = stringResource(R.string.reel_no_date),
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 10.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
 
         // نسبة معالجة الريل على Cloudflare (0..100) قبل أن يصير قابلاً للتحميل.
-        if (processing && !busy) {
+        if (item.ingest == null && processing && !busy) {
             ProcessingBar(
                 progress = item.archiveProgress,
                 modifier = Modifier
@@ -799,10 +804,10 @@ private fun ReelCell(
 
         // نزيل التحميل من الخادم إلى الجهاز: النسبة فوق البطاقة.
         AnimatedVisibility(
-            visible = busy,
+            visible = item.ingest == null && busy,
             enter = fadeIn(tween(150)),
             exit = fadeOut(tween(150)),
-        ) {
+        )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -853,7 +858,6 @@ private fun ReelCell(
             )
         }
     }
-}
 
 /**
  * حالة النشر الحية داخل الخانة. تقرأ حالة Firebase/الخادم وتعرضها كما هي،
