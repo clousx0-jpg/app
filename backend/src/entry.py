@@ -1239,33 +1239,47 @@ class Default(WorkerEntrypoint):
         if not reel_id:
             return _error("bad id", 404)
 
-        archive = await _firebase_get(self._db(), f"reels/{reel_id}/archive.json")
+        db = self._db()
+        archive = await _firebase_get(db, f"reels/{reel_id}/archive.json")
+        stored = await _object_exists(self.env, self._key(reel_id))
         if archive:
-            # مهمة الخلفية قد تُلغى من المنصّة بلا أثر؛ نعتبر الحالة القديمة فاشلة
-            # حتى يقدر التطبيق يطلب الأرشفة من جديد بدل الانتظار بلا نهاية.
             state = _clean(archive.get("state"))
             updated = int(archive.get("updatedAt") or 0)
-            age = int(time.time() * 1000) - updated
-            if state in ("queued", "downloading", "storing") and age > STALE_JOB_MS:
-                return _json(
-                    {
-                        "ok": True,
-                        "id": reel_id,
-                        "archive": {
-                            "state": "failed",
-                            "progress": int(archive.get("progress") or 0),
-                            "error": "the server stopped before finishing, try again",
-                        },
-                    }
-                )
+            age = int(time.time() * 1000) - updated if updated else 0
+            stale = state in ("queued", "downloading", "storing") and age > STALE_JOB_MS
+            # إذا وُجد الملف في R2 فالحالة الحقيقية ready حتى لو ضاع تحديث Firebase.
+            if (stale or state != "ready") and stored is True:
+                repaired = dict(archive)
+                repaired["state"] = "ready"
+                repaired["progress"] = 100
+                repaired["url"] = repaired.get("url") or f"{_ig_public_base(self.env)}/download/{reel_id}"
+                try:
+                    await _firebase_patch(db, f"reels/{reel_id}/archive.json", repaired)
+                except Exception:
+                    pass
+                return _json({"ok": True, "id": reel_id, "archive": repaired})
+            if stale:
+                failed = dict(archive)
+                failed["state"] = "failed"
+                failed["progress"] = 0
+                failed["error"] = "the server stopped before finishing, try again"
+                try:
+                    await _firebase_patch(db, f"reels/{reel_id}/archive.json", failed)
+                except Exception:
+                    pass
+                return _json({"ok": True, "id": reel_id, "archive": failed})
             return _json({"ok": True, "id": reel_id, "archive": archive})
 
-        if await _object_exists(self.env, self._key(reel_id)) is True:
+        if stored is True:
             return _json(
                 {
                     "ok": True,
                     "id": reel_id,
-                    "archive": {"state": "ready", "progress": 100},
+                    "archive": {
+                        "state": "ready",
+                        "progress": 100,
+                        "url": f"{_ig_public_base(self.env)}/download/{reel_id}",
+                    },
                 }
             )
 
