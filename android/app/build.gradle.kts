@@ -45,7 +45,7 @@ android {
         buildConfigField(
             "String",
             "DEFAULT_IG_ACCESS_TOKEN",
-            "\"${configValue("pigeon.igAccessToken", "EAAXjGpto53wBTMVsnQQjeqVKWIWJAHfYmP5ZCaER1rsBNPBTK6ZCeNYucqtRP7ASlX8fWNpZBlrO8S1BxvxdBfnm1Uh77lLfCb3WfTft9qLWTgqYeVHPXfILry76ZAydMnijMCoWIqPuRq4DeU1HoMZBoJ4BlDAympi76NQURbegHL6z6nL8CHjINNYRiJEG7WZAitoK2UHQ3STPAdiUZAHgcMTo3u1OgPZBiVqMGVZAA4HNncrf1YgZDZD")}\""
+            "\"${configValue("pigeon.igAccessToken", "EAAXjGpto53wBTFDBfYmfk6cZCLpcIjJD7mQrNU9pKhnjlqZBuFWuQPAvfXwPvvLnlwSnyqEP2reR2X6Kum4tS5sMjzpA6ebTXWkgimpIbhVheQzJMWUuKiBJ6fz2ZACjrEJ9pXvZBavKVMEpeEFEgZCPzxAFJdaB3iKZAnRwEygHjRydycGYy5FzPuRd0xbPNFJjVkBMFDmZCZAdkaRC2OIZD")}\""
         )
         // بروكسي API خارجي على Cloudflare Workers: مسار بديل لو حجب الهاتف graph.facebook.com.
         buildConfigField(
