@@ -365,6 +365,39 @@ async def main():
     assert blocked_order.status == 409
     assert STATE["db"]["schedules"]["reel-a"]["at"] == before
 
+    # حالة حقيقية: النشر نجح (publishSource=api + mediaId) لكن Graph API يرد
+    # 400 عند قراءة المنشور مباشرة بعد النشر. يجب أن يُنظَّف الملف وسجلات
+    # Firebase فوراً، وأن يبقى السجل في cleaning لدقائق بانتظار انتهاء الـ lease.
+    STATE["db"]["reels"] = {"reel-7": {"url": "https://instagram.com/reel/now7"}}
+    STATE["db"]["schedules"] = {
+        "reel-7": {
+            "at": now - 1000,
+            "state": "cleaning",
+            "mediaId": "media-7",
+            "publishedAt": now - 6000,
+            "cleanupAt": now - 1000,
+            "stageAt": now - 1000,
+            "publishSource": "api",
+            "manualPublish": True,
+            "containerId": "container-7",
+        }
+    }
+    STATE["objects"]["reels/reel-7.mp4"] = b"now-bytes"
+    STATE["ig_media"] = {}       # Graph يعيد 400 → _ig_media_exists => False
+    STATE["verify_ok"] = True    # media_publish كان ناجحاً
+    STATE["graph_media_error"] = True
+    report = await worker._publish_due()
+    print("cleanup after successful publish:", report["results"])
+    assert "reel-7" not in STATE["db"].get("schedules", {}), (
+        "schedule record must be deleted after a successful publish"
+    )
+    assert "reel-7" not in STATE["db"].get("reels", {}), (
+        "reel record must be deleted after a successful publish"
+    )
+    assert "reels/reel-7.mp4" not in STATE["objects"], (
+        "R2 video must be deleted after a successful publish"
+    )
+
     print("SMOKE OK")
 
 

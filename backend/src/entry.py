@@ -1993,9 +1993,13 @@ class Default(WorkerEntrypoint):
             STAGE_PREPARING,
             STAGE_PUBLISHING,
             STAGE_VERIFYING,
-            STAGE_CLEANING,
         ):
             # الخطوة محجوزة لتشغيل آخر لم ينته بعد: لا نلمس شيئاً.
+            # `cleaning` مستثناة عمداً: لو انقطع تشغيل بعد حذف ملف R2 وقبل
+            # حذف سجلات Firebase، يبقى السجل عالقاً دقيقتين بسبب الـ lease،
+            # فيرى المالك الفيديو منشوراً والسجلات والملف غير منظّفين. التنظيف
+            # محمي أصلاً بـ `cleanupAt` وبتأكيد ثانٍ من Graph، فاستئنافه فوراً
+            # آمن ويضمن مسح كل شيء مباشرة بعد النشر الناجح.
             return state, None
 
         if state == STAGE_SCHEDULED:
