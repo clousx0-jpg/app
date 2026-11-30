@@ -305,8 +305,8 @@ class SavedRepository(
             toArchive = next.filter {
                 it.url != null &&
                     it.registered &&
-                    it.archiveState == null &&
-                    isArchivable(it.url)
+                    isArchivable(it.url) &&
+                    (it.archiveState == null || (it.archiveState == "failed" && it.downloadUrl.isNullOrBlank()))
             }
 
             // لا نكتب إذا ما تغيّر شيء، حتى لا تُعاد الواجهة كل ثانية.
@@ -355,8 +355,8 @@ class SavedRepository(
             return Result.failure(IOException("the archive service is not configured"))
         }
 
-        // رابط CDN النظيف لتيك توك يُحل مرة واحدة من شبكة الهاتف.
-        val media = tiktok.resolve(current.url)
+        // رابط CDN النظيف لتيك توك: قد تنتهي صلاحيته؛ نعيد حله عند كل إعادة طلب.
+        var media = tiktok.resolve(current.url)
 
         val deadline = System.currentTimeMillis() + ARCHIVE_TIMEOUT_MS
         var lastRequestAt = 0L
@@ -370,6 +370,11 @@ class SavedRepository(
         // تُصفّر تقدّم الخادم، وهذا سبب نسبة 8 ثم 2.
         suspend fun requestNow() {
             lastRequestAt = System.currentTimeMillis()
+            if (current.url?.contains("tiktok.com") == true) {
+                val fresh = tiktok.resolve(current.url)
+                if (fresh != null) media = fresh
+                else if (media == null) media = tiktok.resolve(current.url)
+            }
             archive.request(current, media)?.let { lastError = it }
         }
 
@@ -416,8 +421,8 @@ class SavedRepository(
                 }
 
                 else -> {
-                    // مهمة الخلفية على Cloudflare تُلغى بصمت بعد ~30 ثانية؛
-                    // إذا توقّف التقدّم نعيد الطلب بدل الانتظار بلا نهاية.
+                    // مهمة الخلفية على Cloudflare قد تُلغى بصمت بعد ~30 ثانية؛
+                    // إذا توقّف التقدّم نعيد الطلب (ومع تيك توك نعيد حل رابط CDN).
                     val stalled = System.currentTimeMillis() - lastChangeAt >= STALL_MS
                     if (stalled && System.currentTimeMillis() - lastRequestAt >= REQUEST_RETRY_MS) {
                         lastChangeAt = System.currentTimeMillis()
