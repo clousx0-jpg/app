@@ -107,7 +107,7 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
                     val moved = pending[item.id]
                     when {
                         moved != null -> item.copy(
-                            schedule = mergeLiveSchedule(fromServer, item.schedule)
+                            schedule = (mergeLiveSchedule(fromServer, item.schedule) ?: PublishSchedule())
                                 .copy(at = moved, state = ScheduleSlots.STATE_SCHEDULED),
                         )
 
