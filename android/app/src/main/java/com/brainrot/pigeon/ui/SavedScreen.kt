@@ -5,7 +5,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -95,13 +100,14 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.brainrot.pigeon.AppContainer
 import com.brainrot.pigeon.R
 import com.brainrot.pigeon.data.AvatarLoader
+import com.brainrot.pigeon.data.IngestPhase
+import com.brainrot.pigeon.data.IngestState
 import com.brainrot.pigeon.data.PublishSchedule
 import com.brainrot.pigeon.data.isPublishing
 import com.brainrot.pigeon.data.SavedItem
 import com.brainrot.pigeon.data.SchedulePlanner
 import com.brainrot.pigeon.data.SchedulePolicy
 import com.brainrot.pigeon.data.ScheduleSlots
-import com.brainrot.pigeon.data.isPublishing
 import com.brainrot.pigeon.ui.theme.Accent
 import com.brainrot.pigeon.ui.theme.Outline
 import com.brainrot.pigeon.ui.theme.TextMuted
@@ -617,8 +623,10 @@ private fun ReelCell(
                 },
             )
             // الضغط المطوّل بداية السحب: الحركة بعده تنقل الريل بين الخانات.
-            .pointerInput(item.id, item.schedule?.at, item.schedule?.state, exit, interactive) {
-                if (exit != null || !interactive || !item.canDrag()) return@pointerInput
+            .pointerInput(item.id, item.schedule?.at, item.schedule?.state, exit, interactive, item.ingest) {
+                if (exit != null || item.ingest != null || !interactive || !item.canDrag()) {
+                    return@pointerInput
+                }
                 detectDragGesturesAfterLongPress(
                     onDragStart = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -632,7 +640,10 @@ private fun ReelCell(
                     onDragCancel = { onDragCancel() },
                 )
             }
-            .clickable(enabled = exit == null && interactive, onClick = onClick),
+            .clickable(
+                enabled = exit == null && item.ingest == null && interactive,
+                onClick = onClick,
+            ),
     ) {
         if (bitmap != null) {
             // الغلاف خلفية باهتة: نخفض شفافيته ثم نعتّمه حتى يبرز التاريخ في وسطه.
@@ -659,7 +670,7 @@ private fun ReelCell(
         }
 
         // زر الإعدادات: ثلاث نقاط داخل الخانة، بدل الضغط المطوّل الذي صار للسحب.
-        if (exit == null) {
+        if (exit == null && item.ingest == null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -831,6 +842,16 @@ private fun ReelCell(
         if (exit != null) {
             ReelExitOverlay(kind = exit)
         }
+
+        // إضافة عبر المشاركة: الخانة نفسها تتحوّل إلى قائمة خطوات حيّة،
+        // ثم تعود خانة ريل عادية بعد علامة نجاح أو فشل قصيرة.
+        item.ingest?.let { ingest ->
+            IngestOverlay(
+                ingest = ingest,
+                item = item,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
     }
 }
 
@@ -950,6 +971,175 @@ private fun PublishNowGlyph(color: Color, modifier: Modifier = Modifier) {
             close()
         }
         drawPath(triangle, color)
+    }
+}
+
+/** إضافة عبر المشاركة: تأثير تحميل على الخانة نفسها + قائمة خطوات حيّة. */
+@Composable
+private fun IngestOverlay(
+    ingest: IngestState,
+    item: SavedItem,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "ingest")
+    val pulse by transition.animateFloat(
+        initialValue = 0.18f,
+        targetValue = 0.42f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "ingest-pulse",
+    )
+    val sweep by transition.animateFloat(
+        initialValue = -0.6f,
+        targetValue = 1.6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1700, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "ingest-sweep",
+    )
+
+    val result = ingest.phase != IngestPhase.LOADING
+    val success = ingest.phase == IngestPhase.SUCCESS
+    val scrim = if (result) 0.72f else 0.62f
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = scrim)),
+    ) {
+        if (!result) {
+            // تأثير على الخانة نفسها: وهج متحرّك يغطي الخلية، بلا رمز تحميل.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            colorStops = arrayOf(
+                                (sweep - 0.35f).coerceIn(0f, 1f) to Color.White.copy(alpha = 0f),
+                                sweep.coerceIn(0f, 1f) to Color.White.copy(alpha = pulse),
+                                (sweep + 0.35f).coerceIn(0f, 1f) to Color.White.copy(alpha = 0f),
+                            ),
+                        ),
+                    ),
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.Start,
+        ) {
+            if (result) {
+                val tint = if (success) Accent else DeleteTint
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(tint),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (success) {
+                        CheckGlyph(progress = 1f, color = Color.White, modifier = Modifier.size(16.dp))
+                    } else {
+                        Text(text = "!", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(
+                        if (success) R.string.ingest_done else R.string.ingest_failed,
+                    ),
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Text(
+                    text = stringResource(R.string.ingest_title),
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(8.dp))
+                IngestStepRow(
+                    label = stringResource(R.string.ingest_step_reel),
+                    done = item.registered,
+                    active = !item.registered,
+                )
+                Spacer(Modifier.height(5.dp))
+                IngestStepRow(
+                    label = stringResource(R.string.ingest_step_schedule),
+                    done = item.scheduleSynced,
+                    active = item.registered && !item.scheduleSynced,
+                )
+                Spacer(Modifier.height(5.dp))
+                val cloudDone = item.archiveState == "ready" && !item.downloadUrl.isNullOrBlank()
+                val cloudLabel = if (!cloudDone && item.archiveProgress > 0) {
+                    stringResource(R.string.ingest_step_cloud_progress, item.archiveProgress.coerceIn(0, 100))
+                } else {
+                    stringResource(R.string.ingest_step_cloud)
+                }
+                IngestStepRow(
+                    label = cloudLabel,
+                    done = cloudDone,
+                    active = item.registered && !cloudDone,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IngestStepRow(label: String, done: Boolean, active: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(14.dp)
+                .clip(CircleShape)
+                .border(
+                    width = 1.dp,
+                    color = when {
+                        done -> Accent
+                        active -> Color.White.copy(alpha = 0.85f)
+                        else -> Color.White.copy(alpha = 0.28f)
+                    },
+                    shape = CircleShape,
+                )
+                .background(if (done) Accent else Color.Transparent),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (done) {
+                CheckGlyph(progress = 1f, color = Color.White, modifier = Modifier.size(8.dp))
+            } else if (active) {
+                Box(
+                    Modifier
+                        .size(4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.85f)),
+                )
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            color = when {
+                done -> Color.White.copy(alpha = 0.95f)
+                active -> Color.White.copy(alpha = 0.88f)
+                else -> Color.White.copy(alpha = 0.45f)
+            },
+            fontSize = 8.sp,
+            lineHeight = 10.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

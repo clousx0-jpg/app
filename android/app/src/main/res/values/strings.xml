@@ -76,6 +76,14 @@
     <string name="reel_live_source_schedule">Scheduled publish</string>
     <string name="reel_live_attempt">Attempt %1$d</string>
 
+    <string name="ingest_title">Adding reel</string>
+    <string name="ingest_step_reel">Reel saved in Firebase</string>
+    <string name="ingest_step_schedule">Schedule saved in Firebase</string>
+    <string name="ingest_step_cloud">Video saved in Cloudflare</string>
+    <string name="ingest_step_cloud_progress">Video saved in Cloudflare %1$d%%</string>
+    <string name="ingest_done">Reel added</string>
+    <string name="ingest_failed">Could not add the reel</string>
+
     <string name="saved_no_app">No app can open this link</string>
     <string name="saved_no_content">Nothing to open</string>
 

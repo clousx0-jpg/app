@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.brainrot.pigeon.data.PublishSchedule
+import com.brainrot.pigeon.data.IngestPhase
 import com.brainrot.pigeon.data.SavedItem
 import com.brainrot.pigeon.data.SavedRepository
 import com.brainrot.pigeon.data.ScheduleSlots
@@ -40,6 +41,12 @@ private const val EXIT_HOLD_MS = 1_150L
 
 /** مدة إظهار تأكيد اكتمال التنظيف قبل اختفاء الخانة. */
 private const val CLEANUP_EXIT_HOLD_MS = 2_200L
+
+/** مدة بقاء علامة نجاح/فشل الإضافة قبل عودة الخانة لشكلها الطبيعي. */
+private const val INGEST_RESULT_HOLD_MS = 1_400L
+
+/** سقف انتظار خطوات الإضافة؛ بعده تُعلن الخانة فاشلة بدل التحميل الأبدي. */
+private const val INGEST_TIMEOUT_MS = 180_000L
 
 // العدّ التنازلي وحالة النشر من الخادم وحده: نقرأ لقطة `/schedules` كل خمس
 // ثوانٍ، ونحرّك الساعة المعروضة من نفس نقطة وقت الخادم بين لقطة وأخرى.
@@ -197,6 +204,7 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
             }
         }
         pollArchives()
+        watchIngestStates()
     }
 
     /**
@@ -343,6 +351,55 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
         _downloads.update { it - id }
     }
 
+    /**
+     * يدير عمر حالة الإضافة: يرقّيها إلى نجاح لحظة اكتمال الخطوات الثلاث فعلياً
+     * في Firebase/Cloudflare، ثم يمسحها بعد إظهار العلامة مدة قصيرة فتعود
+     * الخانة خانة ريل عادية. الفشل يأتي من المستودع نفسه لا من مؤقت هنا.
+     */
+    private fun watchIngestStates() {
+        viewModelScope.launch {
+            val startedAt = mutableMapOf<String, Long>()
+            val marked = mutableSetOf<String>()
+            val clearing = mutableSetOf<String>()
+            live.collect { items ->
+                items.forEach { item ->
+                    val ingest = item.ingest ?: run {
+                        startedAt.remove(item.id)
+                        marked.remove(item.id)
+                        return@forEach
+                    }
+                    when (ingest.phase) {
+                        IngestPhase.LOADING -> {
+                            val since = startedAt.getOrPut(item.id) { System.currentTimeMillis() }
+                            val failed = item.archiveState == "failed" ||
+                                System.currentTimeMillis() - since >= INGEST_TIMEOUT_MS
+                            when {
+                                item.isIngestComplete() && marked.add(item.id) -> launch {
+                                    repository.markIngestSuccess(item.id)
+                                }
+
+                                failed && marked.add(item.id) -> launch {
+                                    repository.markIngestFailed(item.id, "timeout")
+                                }
+                            }
+                        }
+
+                        IngestPhase.SUCCESS, IngestPhase.FAILED -> {
+                            if (!clearing.add(item.id)) return@forEach
+                            launch {
+                                delay(INGEST_RESULT_HOLD_MS)
+                                repository.clearIngest(item.id)
+                                clearing.remove(item.id)
+                                marked.remove(item.id)
+                                startedAt.remove(item.id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun pollArchives() {
         viewModelScope.launch {
             while (isActive) {
@@ -359,6 +416,20 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
 
 private val SavedItem.isProcessing: Boolean
     get() = archiveState == "queued" || archiveState == "downloading" || archiveState == "storing"
+
+/** الريل مسجّل فعلاً في قسم reels في Firebase. */
+private fun SavedItem.isReelRegistered(): Boolean = registered
+
+/** الموعد مكتوب فعلاً في قسم schedules في Firebase (لا مجرد موعد محلي). */
+private fun SavedItem.isScheduleRegistered(): Boolean = scheduleSynced
+
+/** الفيديو منزّل ومحفوظ فعلاً في تخزين Cloudflare (R2). */
+private fun SavedItem.isCloudSaved(): Boolean =
+    archiveState == "ready" && !downloadUrl.isNullOrBlank()
+
+/** اكتملت خطوات الإضافة الثلاث فعلياً، لا بمؤقت محلي. */
+private fun SavedItem.isIngestComplete(): Boolean =
+    isReelRegistered() && isScheduleRegistered() && isCloudSaved()
 
 /** الريل يدخل في السحب فقط إن كان مجدولاً وليس في طريق النشر الآن. */
 private fun SavedItem.canReorder(): Boolean {

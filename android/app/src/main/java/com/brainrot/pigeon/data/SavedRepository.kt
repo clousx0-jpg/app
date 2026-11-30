@@ -213,14 +213,29 @@ class SavedRepository(
      * لو كان يتداخل مع موعد ريل آخر) حتى يعرضه العدّاد نفسه.
      */
     private suspend fun pushSchedule(id: String, at: Long) {
-        val saved = archive.setSchedule(id, at).getOrNull() ?: return
-        saveSchedule(id, saved)
+        val saved = archive.setSchedule(id, at).getOrNull()
+        if (saved == null) {
+            markIngestFailed(id, "schedule")
+            return
+        }
+        saveSchedule(id, saved, synced = true)
     }
 
-    private suspend fun saveSchedule(id: String, schedule: PublishSchedule) {
+    private suspend fun saveSchedule(
+        id: String,
+        schedule: PublishSchedule,
+        synced: Boolean = false,
+    ) {
         context.savedStore.edit { prefs ->
             val next = decode(prefs[SAVED_ITEMS_KEY]).map { item ->
-                if (item.id == id) item.copy(schedule = schedule) else item
+                if (item.id == id) {
+                    item.copy(
+                        schedule = schedule,
+                        scheduleSynced = item.scheduleSynced || synced,
+                    )
+                } else {
+                    item
+                }
             }
             prefs[SAVED_ITEMS_KEY] = json.encodeToString(next)
         }
@@ -302,14 +317,21 @@ class SavedRepository(
             // LinkedHashMap: سجلات Firebase أولاً ثم ما هو محلي فقط.
             val merged = LinkedHashMap<String, SavedItem>()
             liveRemote.forEach { item ->
-                val schedule = remoteSchedules[item.id] ?: localById[item.id]?.schedule
+                val localItem = localById[item.id]
+                val schedule = remoteSchedules[item.id] ?: localItem?.schedule
                 if (schedule?.isPublished == true || schedule?.isPublishing == true) {
                     cleanupWatchIds += item.id
                 }
-                merged[item.id] = item.copy(registered = true, schedule = schedule)
+                merged[item.id] = item.copy(
+                    registered = true,
+                    schedule = schedule,
+                    scheduleSynced = remoteSchedules.containsKey(item.id) || localItem?.scheduleSynced == true,
+                    ingest = localItem?.ingest,
+                )
             }
             local.forEach { item ->
                 if (item.id in cleanedIds) return@forEach
+                val remoteHasSchedule = remoteSchedules.containsKey(item.id)
                 val schedule = remoteSchedules[item.id] ?: item.schedule
                 val watched = item.id in activePublishIds ||
                     schedule?.isPublished == true ||
@@ -320,9 +342,16 @@ class SavedRepository(
                 if (item.registered && item.id !in remoteIds && !watched) return@forEach
                 val existing = merged[item.id]
                 if (existing == null) {
-                    merged[item.id] = item.copy(schedule = schedule)
+                    merged[item.id] = item.copy(
+                        schedule = schedule,
+                        scheduleSynced = item.scheduleSynced || remoteHasSchedule,
+                    )
                 } else {
-                    merged[item.id] = existing.copy(schedule = mergeSchedule(existing.schedule, schedule))
+                    merged[item.id] = existing.copy(
+                        schedule = mergeSchedule(existing.schedule, schedule),
+                        scheduleSynced = existing.scheduleSynced || item.scheduleSynced || remoteHasSchedule,
+                        ingest = existing.ingest ?: item.ingest,
+                    )
                 }
             }
 
@@ -522,12 +551,16 @@ class SavedRepository(
         val thumb = item.thumbnail ?: thumbnails.thumbnailFor(link)
         if (thumb != null && thumb != item.thumbnail) updateThumbnail(item.id, thumb)
 
-        if (!remote.upload(item.copy(thumbnail = thumb))) return
+        if (!remote.upload(item.copy(thumbnail = thumb))) {
+            markIngestFailed(item.id, "reel")
+            return
+        }
         markRegistered(item.id)
 
         // الأرشفة في Cloudflare: ريلز إنستغرام وفيديوهات تيك توك.
         if (isArchivable(link)) {
-            archive.request(item.copy(thumbnail = thumb), tiktok.resolve(link))
+            val archiveError = archive.request(item.copy(thumbnail = thumb), tiktok.resolve(link))
+            if (archiveError != null) markIngestFailed(item.id, "archive")
         }
     }
 
@@ -535,6 +568,41 @@ class SavedRepository(
         context.savedStore.edit { prefs ->
             val next = decode(prefs[SAVED_ITEMS_KEY]).map { saved ->
                 if (saved.id == id) saved.copy(registered = true) else saved
+            }
+            prefs[SAVED_ITEMS_KEY] = json.encodeToString(next)
+        }
+    }
+
+    suspend fun markIngestFailed(id: String, @Suppress("UNUSED_PARAMETER") step: String = "unknown") {
+        context.savedStore.edit { prefs ->
+            val next = decode(prefs[SAVED_ITEMS_KEY]).map { saved ->
+                if (saved.id != id) return@map saved
+                val ingest = saved.ingest ?: return@map saved
+                if (ingest.phase != IngestPhase.LOADING) saved else saved.copy(
+                    ingest = ingest.copy(phase = IngestPhase.FAILED, error = step),
+                )
+            }
+            prefs[SAVED_ITEMS_KEY] = json.encodeToString(next)
+        }
+    }
+
+    suspend fun markIngestSuccess(id: String) {
+        context.savedStore.edit { prefs ->
+            val next = decode(prefs[SAVED_ITEMS_KEY]).map { saved ->
+                if (saved.id != id) return@map saved
+                val ingest = saved.ingest ?: return@map saved
+                if (ingest.phase != IngestPhase.LOADING) saved else saved.copy(
+                    ingest = ingest.copy(phase = IngestPhase.SUCCESS, error = null),
+                )
+            }
+            prefs[SAVED_ITEMS_KEY] = json.encodeToString(next)
+        }
+    }
+
+    suspend fun clearIngest(id: String) {
+        context.savedStore.edit { prefs ->
+            val next = decode(prefs[SAVED_ITEMS_KEY]).map { saved ->
+                if (saved.id == id && saved.ingest != null) saved.copy(ingest = null) else saved
             }
             prefs[SAVED_ITEMS_KEY] = json.encodeToString(next)
         }

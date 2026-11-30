@@ -75,6 +75,8 @@ import androidx.lifecycle.lifecycleScope
 import com.brainrot.pigeon.MainActivity
 import com.brainrot.pigeon.PigeonApp
 import com.brainrot.pigeon.R
+import com.brainrot.pigeon.data.IngestPhase
+import com.brainrot.pigeon.data.IngestState
 import com.brainrot.pigeon.data.SavedItem
 import com.brainrot.pigeon.data.SavedRepository
 import com.brainrot.pigeon.data.SchedulePlan
@@ -215,7 +217,16 @@ class ShareReceiverActivity : ComponentActivity() {
     }
 
     private fun save(firstAt: Long, saved: SavedRepository) {
-        val assigned = SchedulePlanner.assign(pending, firstAt)
+        val assigned = SchedulePlanner.assign(pending, firstAt).map { item ->
+            if (SchedulePolicy.canSchedule(item)) {
+                item.copy(
+                    scheduleSynced = false,
+                    ingest = IngestState(phase = IngestPhase.LOADING),
+                )
+            } else {
+                item
+            }
+        }
         phase = SharePhase.Saving
         lifecycleScope.launch {
             saved.addAll(assigned)
