@@ -645,28 +645,30 @@ private fun ReelCell(
                 onClick = onClick,
             ),
     ) {
-        if (bitmap != null) {
-            // الغلاف خلفية باهتة: نخفض شفافيته ثم نعتّمه حتى يبرز التاريخ في وسطه.
-            Image(
-                bitmap = bitmap,
-                contentDescription = reelLabel(item),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer(alpha = 0.55f * thumbAlpha),
-            )
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.42f)),
-            )
-        } else {
-            ReelGlyph(
-                color = TextMuted.copy(alpha = 0.7f),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(26.dp),
-            )
+        if (item.ingest == null) {
+            if (bitmap != null) {
+                // الغلاف خلفية باهتة: نخفض شفافيته ثم نعتّمه حتى يبرز التاريخ في وسطه.
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = reelLabel(item),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(alpha = 0.55f * thumbAlpha),
+                )
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.42f)),
+                )
+            } else {
+                ReelGlyph(
+                    color = TextMuted.copy(alpha = 0.7f),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(26.dp),
+                )
+            }
         }
 
         // زر الإعدادات: ثلاث نقاط داخل الخانة، بدل الضغط المطوّل الذي صار للسحب.
@@ -807,7 +809,7 @@ private fun ReelCell(
             visible = item.ingest == null && busy,
             enter = fadeIn(tween(150)),
             exit = fadeOut(tween(150)),
-        )
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -858,6 +860,7 @@ private fun ReelCell(
             )
         }
     }
+}
 
 /**
  * حالة النشر الحية داخل الخانة. تقرأ حالة Firebase/الخادم وتعرضها كما هي،
