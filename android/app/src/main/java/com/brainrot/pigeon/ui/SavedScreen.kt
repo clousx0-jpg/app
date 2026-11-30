@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -1038,25 +1039,11 @@ private fun IngestOverlay(
             modifier = Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.Start,
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (result) {
-                val tint = if (success) Accent else DeleteTint
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(tint),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (success) {
-                        CheckGlyph(progress = 1f, color = Color.White, modifier = Modifier.size(16.dp))
-                    } else {
-                        Text(text = "!", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
+                IngestResultMark(success = success)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = stringResource(
@@ -1071,34 +1058,41 @@ private fun IngestOverlay(
             } else {
                 Text(
                     text = stringResource(R.string.ingest_title),
-                    color = Color.White.copy(alpha = 0.92f),
-                    fontSize = 9.sp,
+                    color = Color.White.copy(alpha = 0.94f),
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(8.dp))
-                IngestStepRow(
-                    label = stringResource(R.string.ingest_step_reel),
-                    done = item.registered,
-                    active = !item.registered,
-                )
-                Spacer(Modifier.height(5.dp))
-                IngestStepRow(
-                    label = stringResource(R.string.ingest_step_schedule),
-                    done = item.scheduleSynced,
-                    active = item.registered && !item.scheduleSynced,
-                )
-                Spacer(Modifier.height(5.dp))
-                val cloudDone = item.archiveState == "ready" && !item.downloadUrl.isNullOrBlank()
-                val cloudLabel = if (!cloudDone && item.archiveProgress > 0) {
-                    stringResource(R.string.ingest_step_cloud_progress, item.archiveProgress.coerceIn(0, 100))
-                } else {
-                    stringResource(R.string.ingest_step_cloud)
+                Spacer(Modifier.height(10.dp))
+                Column(
+                    horizontalAlignment = Alignment.Start,
+                    modifier = Modifier.wrapContentWidth(),
+                ) {
+                    IngestStepRow(
+                        label = stringResource(R.string.ingest_step_reel),
+                        done = item.registered,
+                        active = !item.registered,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    IngestStepRow(
+                        label = stringResource(R.string.ingest_step_schedule),
+                        done = item.scheduleSynced,
+                        active = item.registered && !item.scheduleSynced,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    val cloudDone = item.archiveState == "ready" && !item.downloadUrl.isNullOrBlank()
+                    val cloudLabel = if (!cloudDone && item.archiveProgress > 0) {
+                        stringResource(R.string.ingest_step_cloud_progress, item.archiveProgress.coerceIn(0, 100))
+                    } else {
+                        stringResource(R.string.ingest_step_cloud)
+                    }
+                    IngestStepRow(
+                        label = cloudLabel,
+                        done = cloudDone,
+                        active = item.registered && !cloudDone,
+                    )
                 }
-                IngestStepRow(
-                    label = cloudLabel,
-                    done = cloudDone,
-                    active = item.registered && !cloudDone,
-                )
             }
         }
     }
@@ -1156,22 +1150,23 @@ private fun ReelExitOverlay(kind: ReelExitKind, modifier: Modifier = Modifier) {
     val positive = kind == ReelExitKind.Published || kind == ReelExitKind.CleanupDone
     val tint = if (positive) Accent else DeleteTint
     val scrim = remember { Animatable(0f) }
-    val scale = remember { Animatable(0.5f) }
-    val stroke = remember { Animatable(0f) }
+    val scale = remember { Animatable(0.72f) }
+    val reveal = remember { Animatable(0f) }
 
     LaunchedEffect(kind) {
-        launch { scrim.animateTo(1f, tween(170, easing = FastOutSlowInEasing)) }
-        launch { scale.animateTo(1f, tween(300, easing = FastOutSlowInEasing)) }
-        if (positive) {
-            launch {
-                stroke.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(340, delayMillis = 90, easing = FastOutSlowInEasing),
-                )
-            }
+        launch { scrim.animateTo(1f, tween(180, easing = FastOutSlowInEasing)) }
+        launch {
+            scale.animateTo(1.04f, tween(240, easing = FastOutSlowInEasing))
+            scale.animateTo(1f, tween(160, easing = FastOutSlowInEasing))
+        }
+        launch {
+            reveal.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(if (positive) 420 else 360, delayMillis = 60, easing = FastOutSlowInEasing),
+            )
         }
         delay(if (kind == ReelExitKind.CleanupDone) 1600 else 860)
-        scrim.animateTo(0f, tween(240, easing = FastOutSlowInEasing))
+        scrim.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
     }
 
     Box(
@@ -1180,26 +1175,29 @@ private fun ReelExitOverlay(kind: ReelExitKind, modifier: Modifier = Modifier) {
             .background(Color.Black.copy(alpha = 0.72f * scrim.value)),
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.graphicsLayer(alpha = scrim.value, scaleX = scale.value, scaleY = scale.value),
+        ) {
             Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .graphicsLayer(scaleX = scale.value, scaleY = scale.value, alpha = scrim.value)
-                    .clip(CircleShape)
-                    .background(tint),
+                modifier = Modifier.size(38.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 if (positive) {
                     CheckGlyph(
-                        progress = stroke.value,
-                        color = Color.White,
-                        modifier = Modifier.size(17.dp),
+                        progress = reveal.value,
+                        color = tint,
+                        modifier = Modifier.size(30.dp),
                     )
                 } else {
-                    TrashGlyph(color = Color.White, modifier = Modifier.size(16.dp))
+                    DeleteGlyph(
+                        progress = reveal.value,
+                        color = tint,
+                        modifier = Modifier.size(28.dp),
+                    )
                 }
             }
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
                 text = stringResource(
                     when (kind) {
@@ -1211,21 +1209,51 @@ private fun ReelExitOverlay(kind: ReelExitKind, modifier: Modifier = Modifier) {
                 color = Color.White.copy(alpha = scrim.value),
                 fontSize = 8.sp,
                 fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
             )
         }
     }
 }
 
-/** صح يُرسم تدريجياً: الجزء الأول ثم الثاني، مثل علامة تُكتب. */
+/** نتيجة انتهاء التشيكليست داخل الخانة: علامة واضحة ومتحركة. */
+@Composable
+private fun IngestResultMark(success: Boolean, modifier: Modifier = Modifier) {
+    val scale = remember { Animatable(0.72f) }
+    val reveal = remember { Animatable(0f) }
+    val tint = if (success) Accent else DeleteTint
+
+    LaunchedEffect(success) {
+        launch {
+            scale.animateTo(1.05f, tween(220, easing = FastOutSlowInEasing))
+            scale.animateTo(1f, tween(140, easing = FastOutSlowInEasing))
+        }
+        reveal.animateTo(1f, tween(if (success) 420 else 340, easing = FastOutSlowInEasing))
+    }
+
+    Box(
+        modifier = modifier
+            .size(34.dp)
+            .graphicsLayer(scaleX = scale.value, scaleY = scale.value),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (success) {
+            CheckGlyph(progress = reveal.value, color = tint, modifier = Modifier.size(28.dp))
+        } else {
+            DeleteGlyph(progress = reveal.value, color = tint, modifier = Modifier.size(26.dp))
+        }
+    }
+}
+
+/** صح يُرسم تدريجياً بخط واضح. */
 @Composable
 private fun CheckGlyph(progress: Float, color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        val stroke = w * 0.18f
-        val start = Offset(w * 0.12f, h * 0.54f)
-        val corner = Offset(w * 0.40f, h * 0.82f)
-        val end = Offset(w * 0.90f, h * 0.20f)
+        val stroke = (w * 0.13f).coerceAtLeast(2f)
+        val start = Offset(w * 0.16f, h * 0.54f)
+        val corner = Offset(w * 0.40f, h * 0.76f)
+        val end = Offset(w * 0.84f, h * 0.28f)
 
         val first = (progress / 0.45f).coerceIn(0f, 1f)
         val second = ((progress - 0.45f) / 0.55f).coerceIn(0f, 1f)
@@ -1248,6 +1276,39 @@ private fun CheckGlyph(progress: Float, color: Color, modifier: Modifier = Modif
                     corner.x + (end.x - corner.x) * second,
                     corner.y + (end.y - corner.y) * second,
                 ),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+/** علامة حذف/X متحركة وواضحة. */
+@Composable
+private fun DeleteGlyph(progress: Float, color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val s = size.minDimension
+        val stroke = (s * 0.13f).coerceAtLeast(2f)
+        val pad = s * 0.22f
+        val first = (progress / 0.5f).coerceIn(0f, 1f)
+        val second = ((progress - 0.5f) / 0.5f).coerceIn(0f, 1f)
+
+        val a1 = Offset(pad, pad)
+        val a2 = Offset(s - pad, s - pad)
+        drawLine(
+            color = color,
+            start = a1,
+            end = Offset(a1.x + (a2.x - a1.x) * first, a1.y + (a2.y - a1.y) * first),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        if (second > 0f) {
+            val b1 = Offset(s - pad, pad)
+            val b2 = Offset(pad, s - pad)
+            drawLine(
+                color = color,
+                start = b1,
+                end = Offset(b1.x + (b2.x - b1.x) * second, b1.y + (b2.y - b1.y) * second),
                 strokeWidth = stroke,
                 cap = StrokeCap.Round,
             )
