@@ -384,7 +384,22 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
                             }
                         }
 
-                        IngestPhase.SUCCESS, IngestPhase.FAILED -> {
+                        IngestPhase.FAILED -> {
+                            if (item.isIngestComplete() && marked.add("recover-${item.id}")) {
+                                launch { repository.markIngestSuccess(item.id) }
+                                return@forEach
+                            }
+                            if (!clearing.add(item.id)) return@forEach
+                            launch {
+                                delay(INGEST_RESULT_HOLD_MS)
+                                repository.clearIngest(item.id)
+                                clearing.remove(item.id)
+                                marked.remove(item.id)
+                                startedAt.remove(item.id)
+                            }
+                        }
+
+                        IngestPhase.SUCCESS -> {
                             if (!clearing.add(item.id)) return@forEach
                             launch {
                                 delay(INGEST_RESULT_HOLD_MS)
@@ -428,8 +443,7 @@ private fun SavedItem.isCloudSaved(): Boolean =
     archiveState == "ready" && !downloadUrl.isNullOrBlank()
 
 /** اكتملت خطوات الإضافة الثلاث فعلياً، لا بمؤقت محلي. */
-private fun SavedItem.isIngestComplete(): Boolean =
-    isReelRegistered() && isScheduleRegistered() && isCloudSaved()
+private fun SavedItem.isIngestComplete(): Boolean = isIngestReady()
 
 /** الريل يدخل في السحب فقط إن كان مجدولاً وليس في طريق النشر الآن. */
 private fun SavedItem.canReorder(): Boolean {

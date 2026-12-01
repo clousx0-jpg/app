@@ -53,4 +53,10 @@ data class SavedItem(
     /** حالة إضافة حيّة فوق الخانة؛ null يعني خانة ريل طبيعية. */
     val ingest: IngestState? = null,
     val createdAt: Long = 0L,
-)
+) {
+    fun isIngestReady(): Boolean =
+        registered &&
+            scheduleSynced &&
+            archiveState == "ready" &&
+            !downloadUrl.isNullOrBlank()
+}

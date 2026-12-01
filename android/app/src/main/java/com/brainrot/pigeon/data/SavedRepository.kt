@@ -558,9 +558,9 @@ class SavedRepository(
         markRegistered(item.id)
 
         // الأرشفة في Cloudflare: ريلز إنستغرام وفيديوهات تيك توك.
+        // فشل الطلب هنا قد يكون عابراً؛ الحالة الحقيقية تأتي من Firebase/archiveState.
         if (isArchivable(link)) {
-            val archiveError = archive.request(item.copy(thumbnail = thumb), tiktok.resolve(link))
-            if (archiveError != null) markIngestFailed(item.id, "archive")
+            archive.request(item.copy(thumbnail = thumb), tiktok.resolve(link))
         }
     }
 
@@ -578,9 +578,12 @@ class SavedRepository(
             val next = decode(prefs[SAVED_ITEMS_KEY]).map { saved ->
                 if (saved.id != id) return@map saved
                 val ingest = saved.ingest ?: return@map saved
-                if (ingest.phase != IngestPhase.LOADING) saved else saved.copy(
-                    ingest = ingest.copy(phase = IngestPhase.FAILED, error = step),
-                )
+                if (ingest.phase != IngestPhase.LOADING) return@map saved
+                // إذا اكتملت الشروط الفعلية، لا نقلب الحالة إلى فشل بسبب خطأ عابر.
+                if (saved.isIngestReady()) {
+                    return@map saved.copy(ingest = ingest.copy(phase = IngestPhase.SUCCESS, error = null))
+                }
+                saved.copy(ingest = ingest.copy(phase = IngestPhase.FAILED, error = step))
             }
             prefs[SAVED_ITEMS_KEY] = json.encodeToString(next)
         }
@@ -591,9 +594,12 @@ class SavedRepository(
             val next = decode(prefs[SAVED_ITEMS_KEY]).map { saved ->
                 if (saved.id != id) return@map saved
                 val ingest = saved.ingest ?: return@map saved
-                if (ingest.phase != IngestPhase.LOADING) saved else saved.copy(
-                    ingest = ingest.copy(phase = IngestPhase.SUCCESS, error = null),
-                )
+                if (ingest.phase == IngestPhase.SUCCESS) return@map saved
+                if (ingest.phase == IngestPhase.LOADING || saved.isIngestReady()) {
+                    saved.copy(ingest = ingest.copy(phase = IngestPhase.SUCCESS, error = null))
+                } else {
+                    saved
+                }
             }
             prefs[SAVED_ITEMS_KEY] = json.encodeToString(next)
         }
