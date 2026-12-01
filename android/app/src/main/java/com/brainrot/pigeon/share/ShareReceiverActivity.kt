@@ -97,6 +97,7 @@ private val CardGradient = listOf(Color(0xFF3C3C3C), Color(0xFF1E1E1E))
 private sealed interface SharePhase {
     data object Working : SharePhase
     data object Empty : SharePhase
+    data object UnsupportedPost : SharePhase
     data object Scheduling : SharePhase
     data object Saving : SharePhase
     data class Added(val detail: String) : SharePhase
@@ -137,6 +138,13 @@ class ShareReceiverActivity : ComponentActivity() {
             val prepared = intake.prepare(incoming)
             if (prepared.isEmpty()) {
                 phase = SharePhase.Empty
+                return@launch
+            }
+
+            // البوستات/الصور غير مدعومة: نرفض المشاركة بدل حفظها.
+            if (prepared.any { isUnsupportedSharedPost(it) }) {
+                intake.discard(prepared)
+                phase = SharePhase.UnsupportedPost
                 return@launch
             }
 
@@ -391,6 +399,8 @@ private fun ShareOverlay(
 
                                 SharePhase.Empty -> EmptyContent(onClose)
 
+                                SharePhase.UnsupportedPost -> UnsupportedPostContent(onClose)
+
                                 is SharePhase.Added -> AddedContent(current.detail, onView, onClose)
 
                                 SharePhase.Scheduling -> {
@@ -523,6 +533,36 @@ private fun EmptyContent(onClose: () -> Unit) {
     Spacer(Modifier.height(7.dp))
     Text(
         text = stringResource(R.string.share_dialog_failed_body),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodySmall,
+        textAlign = TextAlign.Center,
+    )
+    Spacer(Modifier.height(18.dp))
+    OutlinedButton(
+        onClick = onClose,
+        shape = RoundedCornerShape(50),
+        contentPadding = PaddingValues(0.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.action_close),
+            style = MaterialTheme.typography.labelLarge,
+        )
+    }
+}
+
+@Composable
+private fun UnsupportedPostContent(onClose: () -> Unit) {
+    Text(
+        text = stringResource(R.string.share_dialog_unsupported_post_title),
+        color = MaterialTheme.colorScheme.onSurface,
+        style = MaterialTheme.typography.titleMedium,
+    )
+    Spacer(Modifier.height(7.dp))
+    Text(
+        text = stringResource(R.string.share_dialog_unsupported_post_body),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodySmall,
         textAlign = TextAlign.Center,
@@ -902,3 +942,16 @@ private fun LocalDate.toUtcMillis(): Long =
 /** ميللي UTC القادم من DatePicker → تاريخ محلي. */
 private fun utcMillisToDate(utcTimeMillis: Long): LocalDate =
     Instant.ofEpochMilli(utcTimeMillis).atZone(ZoneOffset.UTC).toLocalDate()
+
+private fun isUnsupportedSharedPost(item: SavedItem): Boolean {
+    if (item.platform == "instagram" && item.kind == "post") return true
+    val link = item.url?.lowercase() ?: return false
+    if (link.contains("instagram.com/p/")) return true
+    // روابط مشاركة الصور المباشرة من إنستغرام قد تصل بدون /p/؛ نرفضها احتياطياً.
+    if (link.contains("instagram.com/") && (link.contains("/photo/") || link.contains("media_type=image"))) {
+        return true
+    }
+    val mime = item.mimeType?.lowercase().orEmpty()
+    if (mime.startsWith("image/") && link.contains("instagram.com")) return true
+    return false
+}

@@ -8,6 +8,8 @@
     <string name="share_dialog_saving">Saving reel…</string>
     <string name="share_dialog_failed_title">No reel found</string>
     <string name="share_dialog_failed_body">We couldn\'t find a reel link in what you shared.</string>
+    <string name="share_dialog_unsupported_post_title">Posts aren\'t supported</string>
+    <string name="share_dialog_unsupported_post_body">Share an Instagram Reel or a TikTok video instead of a post or image.</string>
     <string name="action_view">View</string>
     <string name="action_close">Close</string>
 
