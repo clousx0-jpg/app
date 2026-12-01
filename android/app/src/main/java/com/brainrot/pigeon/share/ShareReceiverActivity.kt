@@ -324,14 +324,14 @@ private fun ShareOverlay(
                 scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.9f),
         ) {
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = scheme.surfaceContainerHigh,
                 contentColor = scheme.onSurface,
-                shadowElevation = 26.dp,
+                shadowElevation = 22.dp,
                 modifier = Modifier
-                    .padding(horizontal = 14.dp)
+                    .padding(horizontal = 20.dp)
                     .fillMaxWidth()
-                    .widthIn(max = 400.dp)
+                    .widthIn(max = 360.dp)
                     .heightIn(max = cardMaxHeight)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -343,13 +343,13 @@ private fun ShareOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 18.dp),
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     MarkBadge()
 
                     if (phase == SharePhase.Scheduling) {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                         StepDots(
                             index = when (step) {
                                 ScheduleStep.Auto -> 0
@@ -360,7 +360,7 @@ private fun ShareOverlay(
                         )
                     }
 
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
 
                     AnimatedContent(
                         targetState = ScreenKey(phase, step),
@@ -473,12 +473,12 @@ private fun ShareOverlay(
 private fun MarkBadge() {
     Box(
         modifier = Modifier
-            .size(46.dp)
+            .size(40.dp)
             .clip(CircleShape)
             .background(Brush.linearGradient(CardGradient)),
         contentAlignment = Alignment.Center,
     ) {
-        ReelGlyph(color = Color.White, modifier = Modifier.size(21.dp))
+        ReelGlyph(color = Color.White, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -511,15 +511,16 @@ private fun StepDots(index: Int, count: Int) {
 @Composable
 private fun BusyContent(label: String) {
     CircularProgressIndicator(
-        modifier = Modifier.size(20.dp),
+        modifier = Modifier.size(18.dp),
         color = MaterialTheme.colorScheme.primary,
         strokeWidth = 2.dp,
     )
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(10.dp))
     Text(
         text = label,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodyMedium,
+        style = MaterialTheme.typography.bodySmall,
+        textAlign = TextAlign.Center,
     )
 }
 
@@ -528,27 +529,26 @@ private fun EmptyContent(onClose: () -> Unit) {
     Text(
         text = stringResource(R.string.share_dialog_failed_title),
         color = MaterialTheme.colorScheme.onSurface,
-        style = MaterialTheme.typography.titleMedium,
+        style = MaterialTheme.typography.titleSmall,
+        textAlign = TextAlign.Center,
     )
-    Spacer(Modifier.height(7.dp))
+    Spacer(Modifier.height(6.dp))
     Text(
         text = stringResource(R.string.share_dialog_failed_body),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodySmall,
         textAlign = TextAlign.Center,
     )
-    Spacer(Modifier.height(18.dp))
+    Spacer(Modifier.height(14.dp))
     OutlinedButton(
         onClick = onClose,
         shape = RoundedCornerShape(50),
-        contentPadding = PaddingValues(0.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(46.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        modifier = Modifier.height(40.dp),
     ) {
         Text(
             text = stringResource(R.string.action_close),
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelMedium,
         )
     }
 }
@@ -558,27 +558,26 @@ private fun UnsupportedPostContent(onClose: () -> Unit) {
     Text(
         text = stringResource(R.string.share_dialog_unsupported_post_title),
         color = MaterialTheme.colorScheme.onSurface,
-        style = MaterialTheme.typography.titleMedium,
+        style = MaterialTheme.typography.titleSmall,
+        textAlign = TextAlign.Center,
     )
-    Spacer(Modifier.height(7.dp))
+    Spacer(Modifier.height(6.dp))
     Text(
         text = stringResource(R.string.share_dialog_unsupported_post_body),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodySmall,
         textAlign = TextAlign.Center,
     )
-    Spacer(Modifier.height(18.dp))
+    Spacer(Modifier.height(14.dp))
     OutlinedButton(
         onClick = onClose,
         shape = RoundedCornerShape(50),
-        contentPadding = PaddingValues(0.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(46.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        modifier = Modifier.height(40.dp),
     ) {
         Text(
             text = stringResource(R.string.action_close),
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelMedium,
         )
     }
 }
@@ -588,9 +587,10 @@ private fun AddedContent(detail: String, onView: () -> Unit, onClose: () -> Unit
     Text(
         text = stringResource(R.string.share_dialog_title),
         color = MaterialTheme.colorScheme.onSurface,
-        style = MaterialTheme.typography.titleMedium,
+        style = MaterialTheme.typography.titleSmall,
+        textAlign = TextAlign.Center,
     )
-    Spacer(Modifier.height(6.dp))
+    Spacer(Modifier.height(5.dp))
     Text(
         text = detail,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -599,10 +599,10 @@ private fun AddedContent(detail: String, onView: () -> Unit, onClose: () -> Unit
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
     )
-    Spacer(Modifier.height(18.dp))
+    Spacer(Modifier.height(14.dp))
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Button(
             onClick = onView,
@@ -610,11 +610,11 @@ private fun AddedContent(detail: String, onView: () -> Unit, onClose: () -> Unit
             contentPadding = PaddingValues(0.dp),
             modifier = Modifier
                 .weight(1f)
-                .height(46.dp),
+                .height(40.dp),
         ) {
             Text(
                 text = stringResource(R.string.action_view),
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
             )
         }
 
@@ -624,11 +624,11 @@ private fun AddedContent(detail: String, onView: () -> Unit, onClose: () -> Unit
             contentPadding = PaddingValues(0.dp),
             modifier = Modifier
                 .weight(1f)
-                .height(46.dp),
+                .height(40.dp),
         ) {
             Text(
                 text = stringResource(R.string.action_close),
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
             )
         }
     }
