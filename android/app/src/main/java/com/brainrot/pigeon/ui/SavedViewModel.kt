@@ -40,7 +40,7 @@ private data class ExitMark(val item: SavedItem, val kind: ReelExitKind)
 private const val EXIT_HOLD_MS = 1_150L
 
 /** مدة إظهار تأكيد اكتمال التنظيف قبل اختفاء الخانة. */
-private const val CLEANUP_EXIT_HOLD_MS = 2_200L
+private const val CLEANUP_EXIT_HOLD_MS = 3_200L
 
 /** مدة بقاء علامة نجاح/فشل الإضافة قبل عودة الخانة لشكلها الطبيعي. */
 private const val INGEST_RESULT_HOLD_MS = 1_400L

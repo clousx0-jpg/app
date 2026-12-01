@@ -601,6 +601,31 @@ private fun ReelCell(
         label = "cell-dim",
     )
 
+    // خروج الريل بعد النشر/التنظيف: نخفت المحتوى، نظهر علامة الصح، ثم نختفي.
+    val exitContentAlpha = remember { Animatable(1f) }
+    val exitCellAlpha = remember { Animatable(1f) }
+    val exitCellScale = remember { Animatable(1f) }
+    LaunchedEffect(exit) {
+        if (exit == null) {
+            exitContentAlpha.snapTo(1f)
+            exitCellAlpha.snapTo(1f)
+            exitCellScale.snapTo(1f)
+        } else if (exit == ReelExitKind.Published || exit == ReelExitKind.CleanupDone) {
+            exitContentAlpha.snapTo(1f)
+            exitCellAlpha.snapTo(1f)
+            exitCellScale.snapTo(1f)
+            delay(420) // نترك علامة الصح تظهر بوضوح أولاً
+            launch { exitContentAlpha.animateTo(0f, tween(360, easing = FastOutSlowInEasing)) }
+            delay(if (exit == ReelExitKind.CleanupDone) 1200 else 900)
+            launch { exitCellAlpha.animateTo(0f, tween(460, easing = FastOutSlowInEasing)) }
+            exitCellScale.animateTo(0.92f, tween(460, easing = FastOutSlowInEasing))
+        } else {
+            exitContentAlpha.snapTo(1f)
+            exitCellAlpha.snapTo(1f)
+            exitCellScale.snapTo(1f)
+        }
+    }
+
     val haptics = LocalHapticFeedback.current
 
     Box(
@@ -610,11 +635,11 @@ private fun ReelCell(
             .clip(RoundedCornerShape(6.dp))
             .background(Brush.linearGradient(listOf(CellTop, CellBottom)))
             .graphicsLayer(
-                alpha = if (hidden) 0f else dimAlpha,
+                alpha = if (hidden) 0f else dimAlpha * exitCellAlpha.value,
                 translationX = dragOffset.x,
                 translationY = dragOffset.y,
-                scaleX = if (dragging) 1.06f else 1f,
-                scaleY = if (dragging) 1.06f else 1f,
+                scaleX = (if (dragging) 1.06f else 1f) * exitCellScale.value,
+                scaleY = (if (dragging) 1.06f else 1f) * exitCellScale.value,
             )
             .then(
                 if (focused || dragging) {
@@ -646,31 +671,42 @@ private fun ReelCell(
                 onClick = onClick,
             ),
     ) {
-        if (item.ingest == null) {
-            if (bitmap != null) {
-                // الغلاف خلفية باهتة: نخفض شفافيته ثم نعتّمه حتى يبرز التاريخ في وسطه.
-                Image(
-                    bitmap = bitmap,
-                    contentDescription = reelLabel(item),
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer(alpha = 0.55f * thumbAlpha),
-                )
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.42f)),
-                )
-            } else {
-                ReelGlyph(
-                    color = TextMuted.copy(alpha = 0.7f),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(26.dp),
-                )
-            }
+        val contentAlpha = if (exit == ReelExitKind.Published || exit == ReelExitKind.CleanupDone) {
+            exitContentAlpha.value
+        } else {
+            1f
         }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(alpha = contentAlpha),
+        ) {
+            if (item.ingest == null) {
+                if (bitmap != null) {
+                    // الغلاف خلفية باهتة: نخفض شفافيته ثم نعتّمه حتى يبرز التاريخ في وسطه.
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = reelLabel(item),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(alpha = 0.55f * thumbAlpha),
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.42f)),
+                    )
+                } else {
+                    ReelGlyph(
+                        color = TextMuted.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(26.dp),
+                    )
+                }
+            }
 
         // زر الإعدادات: ثلاث نقاط داخل الخانة، بدل الضغط المطوّل الذي صار للسحب.
         if (exit == null && item.ingest == null) {
@@ -845,6 +881,7 @@ private fun ReelCell(
                 }
             }
         }
+        }
 
         // علامة النشر أو الحذف: تظهر بأنيميشن ثم تختفي الخانة نفسها.
         if (exit != null) {
@@ -857,7 +894,6 @@ private fun ReelCell(
             IngestOverlay(
                 ingest = ingest,
                 item = item,
-                modifier = Modifier.align(Alignment.Center),
             )
         }
     }
@@ -1165,8 +1201,10 @@ private fun ReelExitOverlay(kind: ReelExitKind, modifier: Modifier = Modifier) {
                 animationSpec = tween(if (positive) 420 else 360, delayMillis = 60, easing = FastOutSlowInEasing),
             )
         }
-        delay(if (kind == ReelExitKind.CleanupDone) 1600 else 860)
-        scrim.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
+        if (kind == ReelExitKind.Deleted) {
+            delay(860)
+            scrim.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
+        }
     }
 
     Box(
