@@ -307,7 +307,8 @@ class SavedRepository(
         val liveRemote = remoteItems.filterNot { it.id in cleanedIds }
 
         context.savedStore.edit { prefs ->
-            val local = decode(prefs[SAVED_ITEMS_KEY]).filterNot { it.id in cleanedIds }
+            val stored = decode(prefs[SAVED_ITEMS_KEY])
+            val local = stored.filterNot { it.id in cleanedIds }
             val localById = local.associateBy { it.id }
             // فقط ما فشل رفعه يُعاد رفعه: السجل الذي رُفع ثم اختفى من الخادم
             // حُذف هناك (بعد النشر أو يدوياً) ولا يجوز أن يعود للحياة، إلا إذا
@@ -368,7 +369,11 @@ class SavedRepository(
             }
 
             // لا نكتب إذا ما تغيّر شيء، حتى لا تُعاد الواجهة كل ثانية.
-            if (next != local) prefs[SAVED_ITEMS_KEY] = json.encodeToString(next)
+            // عند تأكيد التنظيف يجب أن نكتب حتى لو كان next مساوياً للقائمة بعد
+            // استبعاد cleanedIds، لأن المخزّن المحلي ما زال يحمل العنصر القديم.
+            if (cleanedIds.isNotEmpty() || next != stored) {
+                prefs[SAVED_ITEMS_KEY] = json.encodeToString(next)
+            }
         }
 
         pending.forEach { item ->
