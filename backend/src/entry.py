@@ -57,6 +57,10 @@ PROGRESS_STEP = 4
 # تُلغى المهمة بلا أثر، نفشل بخطأ واضح يقدر التطبيق يعيد المحاولة بعده.
 FETCH_TIMEOUT_S = 8
 ARCHIVE_BUDGET_S = 45
+# انتظار الأرشفة داخل طلب المشاركة: قِصَر المدة يحرّر الطلب بسرعة عند مشاركة
+# عدة فيديوهات وراء بعضها، والباقي يكمله cron من نفس عقدة `archive.json`،
+# فلا يتكدّس رتل الطلبات ولا تنتهي مهلتها.
+START_ARCHIVE_WAIT_S = 30
 # بعد هذه المدة نعتبر المهمة متوقفة فقط عندما لا يوجد ملف في R2؛ إن وُجد الملف
 # نُصلح الحالة إلى ready بدل إعلان فشل كاذب.
 STALE_JOB_MS = 150_000
@@ -78,6 +82,15 @@ SCHEDULE_TIMEZONE = "Africa/Algiers"
 
 # موعدان أقرب من هذا يُعتبران متداخلين، فيُزح الموعد الجديد لخانة حرة بعده.
 MIN_SLOT_GAP_MS = 5 * 60 * 1000
+
+# مشاركة عدة ريلز في نفس اللحظة تعني عدة طلبات `POST /schedules` تقرأ نفس قائمة
+# المواعيد فتحسب نفس الخانة. بعد كل كتابة نعيد القراءة ونتحقق: من كتب أولاً
+# يحتفظ بخانته، والأحدث منه يُزح لخانة حرة. هذا عدد المحاولات قبل الاستسلام.
+SCHEDULE_SLOT_TRIES = 4
+
+# عدد الريلز الناقصة أرشيفها التي يُعاد بناؤها في تشغيل cron واحد، بالتوازي:
+# واحد فقط كان يجعل رتل المشاركات المتتالية ينتظر دقائق لكل ريل.
+MAX_REARCHIVE_PER_RUN = 2
 
 # ريل واحد ينشر في المرة: بعد بدء media_publish لا يبدأ ريل آخر قبل هذه المدة،
 # حتى لا ينشر ريلان في نفس اللحظة على الحساب.
@@ -1223,8 +1236,14 @@ class Default(WorkerEntrypoint):
         )
         # ننتظر الأرشفة داخل الطلب: `waitUntil` تُلغى بعد انتهاء الاستجابة،
         # وهذا هو سبب أن الملف كان لا يصل R2 إلا عند إعادة الطلب من زر التنزيل.
+        #
+        # الانتظار محدود: مشاركة عدة فيديوهات وراء بعضها معناها عدة طلبات في
+        # نفس اللحظة، ولو انتظر كل منها 53 ثانية لتكدّست الطلبات وانتهت
+        # مهلتها وفشلت المشاركة. من لم تكتمل أرشفتها يُرجع 202 فوراً، ويختار
+        # التطبيق موعداً، ويكمل cron الأرشفة من عقدة `archive.json` نفسها قبل
+        # الموعد بوقت كافٍ — فلا يضيع شيء ولا يتصادم طلبان.
         try:
-            await asyncio.wait_for(job, ARCHIVE_BUDGET_S + 8)
+            await asyncio.wait_for(job, START_ARCHIVE_WAIT_S)
         except BaseException:  # noqa: BLE001 - نكمل بالحالة المسجلة
             pass
 
@@ -1400,23 +1419,31 @@ class Default(WorkerEntrypoint):
             candidates.append((at, schedule_id))
 
         candidates.sort()
-        started = 0
-        for _at, schedule_id in candidates[:1]:
+        # عدة ريلز ناقصة تُعالج بالتوازي: مشاركة أربعة فيديوهات وراء بعضها
+        # تُنشئ أربع مواعيد ناقصة، وواحد في كل دقيقة يعني أربع دقائق انتظار.
+        # كل ريل يكتب عقدة `archive.json` خاصة به، فلا تصادم بينها.
+        batch = []
+        for _at, schedule_id in candidates:
+            if len(batch) >= MAX_REARCHIVE_PER_RUN:
+                break
             clean_id = _safe_id(schedule_id)
             if not clean_id:
                 continue
             if await _object_exists(self.env, self._key(clean_id)) is True:
                 continue
+            batch.append(clean_id)
+
+        async def rebuild(clean_id):
             reel = await _firebase_get(db, f"reels/{clean_id}.json") or {}
             if not isinstance(reel, dict):
-                continue
+                return 0
             link = _clean(reel.get("url"))
             if not link:
-                continue
+                return 0
             code = _instagram_code(link)
             tiktok = None if code else _tiktok_link(link)
             if not code and not tiktok:
-                continue
+                return 0
             await self._archive(
                 reel_id=clean_id,
                 code=code,
@@ -1426,8 +1453,12 @@ class Default(WorkerEntrypoint):
                 thumbnail=_clean(reel.get("thumbnail")) or None,
                 app_media=_safe_media_url(reel.get("media")),
             )
-            started += 1
-        return started
+            return 1
+
+        results = await asyncio.gather(
+            *(rebuild(clean_id) for clean_id in batch), return_exceptions=True
+        )
+        return sum(1 for value in results if value == 1)
 
     async def _publish_due(self):
         """يمرّ على المواعيد وينفّذ لكل موعد خطوة واحدة من سلسلته.
@@ -1664,6 +1695,57 @@ class Default(WorkerEntrypoint):
         )
         if status != 200:
             return _error("could not save the schedule (firebase %d)" % status, 502)
+
+        # مشاركة عدة ريلز في نفس اللحظة: كل طلب قرأ قائمة المواعيد قبل أن يكتب
+        # الآخر، فحسبا نفس الخانة. نعيد القراءة بعد الكتابة ونتحقق. من كتب أولاً
+        # (أصغر `scheduledAt`، ثم أصغر معرّف عند التساوي) يحتفظ بخانته، والآخر
+        # يُزح لخانة حرة بعده. النتيجة: لا موعدان متداخلان مهما تزامنت الطلبات.
+        for _ in range(SCHEDULE_SLOT_TRIES):
+            latest = await _firebase_get(db, "schedules.json") or {}
+            if not isinstance(latest, dict):
+                break
+            mine = latest.get(schedule_id)
+            if not isinstance(mine, dict):
+                break
+            settled = _int_of(mine, "at")
+            mine_stamp = _int_of(mine, "scheduledAt")
+            clash = None
+            for other_id, other in latest.items():
+                if not isinstance(other, dict):
+                    continue
+                clean_other = _safe_id(other_id)
+                if not clean_other or clean_other == schedule_id:
+                    continue
+                if _stage_of(other) in (
+                    STAGE_PUBLISHED,
+                    STAGE_FAILED,
+                    STAGE_UNVERIFIED,
+                ):
+                    continue
+                other_at = _int_of(other, "at")
+                if other_at <= 0:
+                    continue
+                if abs(settled - other_at) >= MIN_SLOT_GAP_MS:
+                    continue
+                # الأسبق كتابةً يبقى مكانه، فلا يتحرّك الموعدان معاً بلا نهاية.
+                other_stamp = _int_of(other, "scheduledAt")
+                if (other_stamp, clean_other) < (mine_stamp, schedule_id):
+                    clash = max(clash or 0, other_at)
+            if clash is None:
+                break
+            settled = clash + MIN_SLOT_GAP_MS
+            status = await _firebase_patch(
+                db,
+                f"schedules/{schedule_id}.json",
+                {
+                    "at": settled,
+                    "state": STAGE_SCHEDULED,
+                    "scheduledAt": now,
+                    "updatedAt": int(time.time() * 1000),
+                },
+            )
+            if status != 200:
+                break
 
         return _json(
             {

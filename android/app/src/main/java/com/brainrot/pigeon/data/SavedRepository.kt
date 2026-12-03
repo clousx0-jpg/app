@@ -5,6 +5,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -26,6 +29,10 @@ private const val ARCHIVE_TIMEOUT_MS = 210_000L
 private const val REQUEST_RETRY_MS = 12_000L
 private const val STALL_MS = 25_000L
 private const val MAX_ARCHIVE_FAILURES = 3
+
+// عدد المشاركات التي تُرفع في وقت واحد: عدة فيديوهات تُعالج بالتوازي فعلاً،
+// لكن بلا موجة طلبات واحدة تُغرق Firebase والأرشفة وتُبطئ الواجهة.
+private const val UPLOAD_PARALLELISM = 3
 
 // البث الحيّ يرسل عدة أحداث متتالية لنفس التغيير؛ نُطبّق مزامنة واحدة لكل نافذة.
 private const val LIVE_SYNC_DEBOUNCE_MS = 300L
@@ -98,9 +105,45 @@ class SavedRepository(
         }
     }
 
-    /** يحفظ مجموعة مشاركات مرة واحدة (نص + ملفات) بنفس ترتيب وصولها. */
+    /**
+     * يحفظ مجموعة مشاركات مرة واحدة (نص + ملفات) بنفس ترتيب وصولها.
+     *
+     * الكتابة صارت واحدة لكل المشاركات: التعديل المتكرر على DataStore كان
+     * يقرأ ويفكّ ويشفّر القائمة كلها لكل ريل، فمشاركة أربعة فيديوهات وراء
+     * بعضها تعني عملًا رباعياً وتصادماً على نفس الملف. الآن كتابة واحدة،
+     * ثم رفع محدود التوازي (ثلاثة في المرة) بدل إغراق الشبكة بكل الطلبات.
+     */
     suspend fun addAll(items: List<SavedItem>) {
-        items.forEach { add(it) }
+        if (items.isEmpty()) return
+
+        val ids = items.mapTo(HashSet(items.size)) { it.id }
+        // نفس ترتيب `add` المتكرر: آخر ما وُورِد يبقى في رأس القائمة.
+        val ordered = items.asReversed()
+        // ما يصل هنا قد يصل من مسارات مختلفة؛ نُبعد تكرار المعرّف نفسه.
+        val batch = ordered.distinctBy { it.id }
+
+        context.savedStore.edit { prefs ->
+            val current = decode(prefs[SAVED_ITEMS_KEY]).filterNot { it.id in ids }
+            prefs[SAVED_ITEMS_KEY] = json.encodeToString((batch + current).take(MAX_SAVED_ITEMS))
+        }
+
+        val uploadable = batch.filter { it.url != null }
+        if (uploadable.isEmpty()) return
+
+        // الرفع لا يعطّل الواجهة ولا ينتهي بإغلاق شاشة المشاركة.
+        scope.launch {
+            uploadable.chunked(UPLOAD_PARALLELISM).forEach { group ->
+                coroutineScope {
+                    group.forEach { item ->
+                        launch {
+                            register(item)
+                            // موعد مضى لا يُرفع أبداً: لو رُفع لعاد الـWorker ونشره مرة ثانية.
+                            item.schedule?.future()?.let { pushSchedule(item.id, it.at) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -542,12 +585,23 @@ class SavedRepository(
     suspend fun ensureThumbnails() {
         val local = readLocal()
 
+        // البحث عن الأغلفة يجري بالتوازي (ثلاثة في المرة) بدل سلسلة طويلة،
+        // والحفظ يبقى تابعاً لأن DataStore يكتب تعديلاً واحداً في المرة.
         local.asSequence()
             .filter { it.url != null && it.thumbnail == null }
             .take(MAX_THUMBNAIL_LOOKUPS)
-            .forEach { item ->
-                val thumb = thumbnails.thumbnailFor(item.url) ?: return@forEach
-                updateThumbnail(item.id, thumb)
+            .map { it.id to it.url }
+            .toList()
+            .chunked(UPLOAD_PARALLELISM)
+            .forEach { group ->
+                val found = coroutineScope {
+                    group.map { (id, url) ->
+                        async { id to thumbnails.thumbnailFor(url) }
+                    }.awaitAll()
+                }
+                found.forEach { (id, thumb) ->
+                    if (thumb != null) updateThumbnail(id, thumb)
+                }
             }
     }
 

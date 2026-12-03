@@ -422,8 +422,9 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
                 // نزامن دائماً: الريل المنشور يختفي من القائمة والقاعدة بلا حاجة
                 // لإغلاق التطبيق وفتحه من جديد.
                 repository.syncFromRemote()
-                // احتياط فقط لو انقطع البث الحيّ؛ التحديث اللحظي يأتي منه.
-                delay(if (processing) 1_500 else 30_000)
+                // احتياط فقط لو انقطع البث الحيّ؛ التحديث اللحظي يأتي منه،
+                // فالسحب الدوري أثناء المعالجة يبقى هادئاً ولا يزاحم الشبكة.
+                delay(if (processing) 3_000 else 30_000)
             }
         }
     }

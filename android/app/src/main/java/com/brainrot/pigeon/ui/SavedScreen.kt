@@ -65,10 +65,12 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -115,6 +117,8 @@ import com.brainrot.pigeon.ui.theme.TextMuted
 import com.brainrot.pigeon.ui.theme.TextPrimary
 import com.brainrot.pigeon.ui.util.openExternal
 import com.brainrot.pigeon.ui.util.toast
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -130,6 +134,11 @@ private val ErrorTint = Color(0xFFDFDFDF)
 // نصف قطر الريل: 9:16 مثل تبويب الريلز في إنستغرام.
 private const val REEL_ASPECT = 9f / 16f
 private const val GRID_COLUMNS = 3
+
+// السحب التلقائي: إذا وصل الريل المحمول إلى هذا الشريط من الحافة تحرّكت
+// الشبكة تحته بسرعة تكبر كلما غاص في الشريط، فتصل يد المالك لأي خانة.
+private const val DRAG_SCROLL_EDGE_DP = 88f
+private const val DRAG_SCROLL_SPEED_DP = 1200f
 
 /**
  * صفحة الريلز: شريط أيقونة الشبكة مثل إنستغرام ثم خانات ريلز قائمة (9:16)
@@ -178,6 +187,56 @@ fun ReelsRoute(container: AppContainer) {
     val shown = drag?.order ?: items
     // الخانات القابلة للسحب: المجدولة وليست في طريق النشر الآن.
     val reorderableRange = remember(shown) { shown.reorderableRange() }
+
+    // السحب التلقائي: بينما الريل معلّق تحت الإصبع، إذا غزا شريط الحافة تحرّكت
+    // الشبكة تحته بسرعة تكبر كلما غاص في الشريط، فنصل لأي خانة بلا رفع الإصبع.
+    // المسافة التي تحرّكتها الشبكة تُضاف إلى إزاحة الريل: هكذا يبقى ملتصقاً
+    // بالإصبع ويُحسب موقعه الجديد في القريد بنفس لحظته.
+    val dragNow = rememberUpdatedState(drag)
+    val rangeNow = rememberUpdatedState(reorderableRange)
+    val edgePx = with(LocalDensity.current) { DRAG_SCROLL_EDGE_DP.dp.toPx() }
+    val scrollSpeed = with(LocalDensity.current) { DRAG_SCROLL_SPEED_DP.dp.toPx() }
+    val dragId = drag?.id
+    LaunchedEffect(dragId, edgePx, scrollSpeed) {
+        if (dragId == null) return@LaunchedEffect
+        var previous = 0L
+        while (true) {
+            val frame = withFrameNanos { it }
+            val elapsed = if (previous == 0L) 0f else (frame - previous) / 1_000_000_000f
+            previous = frame
+            val current = dragNow.value
+            if (current == null || current.id != dragId) return@LaunchedEffect
+            if (elapsed <= 0f) continue
+
+            val layout = gridState.layoutInfo
+            val info = layout.visibleItemsInfo.firstOrNull { it.key == dragId } ?: continue
+            // موضع الريل المرسوم على الشاشة = خانته في القريد + إزاحته.
+            val top = info.offset.y + current.offset.y
+            val bottom = top + info.size.height
+
+            val pushDown = bottom - (layout.viewportEndOffset - edgePx)
+            val pushUp = (layout.viewportStartOffset + edgePx) - top
+            val overshoot = when {
+                pushDown > 0f -> pushDown
+                pushUp > 0f -> -pushUp
+                else -> 0f
+            }
+            if (overshoot == 0f) continue
+
+            // نخمد البداية ونبلغ السرعة الكاملة عند حافة الشاشة تماماً.
+            val strength = (overshoot / edgePx).coerceIn(-1f, 1f)
+            val consumed = gridState.scrollBy(
+                (scrollSpeed * strength * elapsed.coerceAtMost(1f / 30f)),
+            )
+            if (consumed != 0f) {
+                drag = current.moved(
+                    delta = Offset(0f, consumed),
+                    gap = reorderGap,
+                    range = rangeNow.value,
+                )
+            }
+        }
+    }
 
     // نقرأ العنصر من القائمة الحيّة: لو نُشر أو اختفى أثناء فتح القائمة تُغلق.
     val sheetItem = sheetFor?.let { target -> items.firstOrNull { it.id == target.id } }
@@ -909,7 +968,11 @@ private fun ScheduleStateLine(
     scheduledAt: Long,
     clock: StateFlow<Long>,
 ) {
-    val now by clock.collectAsStateWithLifecycle()
+    // الخانات المنشورة هي الأكثر في الشبكة ونصّها لا يعتمد على اللحظة الحالية
+    // إطلاقاً (لا عدّاد ولا تنطيف معلّق). جمع الساعة في كل خانة يعني جمعاً
+    // يعمل كل ثانية ويوقظ الواجهة بلا سبب، فنتركه للخانات التي تحتاجه فقط.
+    val needsClock = schedule.state != ScheduleSlots.STATE_PUBLISHED
+    val now = if (needsClock) clock.collectAsStateWithLifecycle().value else 0L
     val stageText = schedule.liveStageText(now)
     val cleanupText = schedule.cleanupStatusText(now)
     val detail = buildList {
@@ -1025,8 +1088,10 @@ private fun IngestOverlay(
     item: SavedItem,
     modifier: Modifier = Modifier,
 ) {
+    // نُبقي الحالتين كـState ونقرأهما داخل طور الرسم فقط: الحركة تُحدّث الرسم
+    // ولا تُعيد تركيب الخانة ولا حساب تخطيطها في كل إطار.
     val transition = rememberInfiniteTransition(label = "ingest")
-    val pulse by transition.animateFloat(
+    val pulse = transition.animateFloat(
         initialValue = 0.18f,
         targetValue = 0.42f,
         animationSpec = infiniteRepeatable(
@@ -1035,7 +1100,7 @@ private fun IngestOverlay(
         ),
         label = "ingest-pulse",
     )
-    val sweep by transition.animateFloat(
+    val sweep = transition.animateFloat(
         initialValue = -0.6f,
         targetValue = 1.6f,
         animationSpec = infiniteRepeatable(
@@ -1059,15 +1124,21 @@ private fun IngestOverlay(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.linearGradient(
-                            colorStops = arrayOf(
-                                (sweep - 0.35f).coerceIn(0f, 1f) to Color.White.copy(alpha = 0f),
-                                sweep.coerceIn(0f, 1f) to Color.White.copy(alpha = pulse),
-                                (sweep + 0.35f).coerceIn(0f, 1f) to Color.White.copy(alpha = 0f),
+                    .drawBehind {
+                        // الفراشاة تُبنى وقت الرسم لا وقت التركيب، فلا تُلغى
+                        // الذاكرة ولا يُسجَّل إعادة التركيب مع كل إطار.
+                        val alpha = pulse.value
+                        val at = sweep.value
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colorStops = arrayOf(
+                                    (at - 0.35f).coerceIn(0f, 1f) to Color.White.copy(alpha = 0f),
+                                    at.coerceIn(0f, 1f) to Color.White.copy(alpha = alpha),
+                                    (at + 0.35f).coerceIn(0f, 1f) to Color.White.copy(alpha = 0f),
+                                ),
                             ),
-                        ),
-                    ),
+                        )
+                    },
             )
         }
 
