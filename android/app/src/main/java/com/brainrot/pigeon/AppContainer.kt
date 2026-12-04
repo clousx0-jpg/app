@@ -46,7 +46,9 @@ class AppContainer(context: Context) {
     val tiktokMedia = TikTokMedia(httpClient)
     val saved = SavedRepository(appContext, reels, thumbnails, archive, tiktokMedia, workScope)
     val avatars = AvatarLoader(httpClient)
-    // صور أغلفة الريلز في الشبكة: كاش أكبر لأن الشبكة تعرض عشرات الصور.
-    val reelImages = AvatarLoader(httpClient, cacheSize = 90)
+    // صور أغلفة الريلز في الشبكة: الكاش بالبايت لا بالعدد. السقف يكفي 70+
+    // غلافاً بحجم الخانة (360بك RGB_565 ≈ 460ك.ب)، فلا يخرج غلاف من الذاكرة
+    // أثناء التمرير ولا يُعاد تنزيله عند الرجوع.
+    val reelImages = AvatarLoader(httpClient, maxBytes = 32 * 1024 * 1024)
     val profile = ProfileRepository(appContext, settings, httpClient)
 }

@@ -130,9 +130,16 @@ private val CellBottom = Color(0xFF101010)
 private val DeleteTint = Color(0xFFF0F0F0)
 private val ErrorTint = Color(0xFFDFDFDF)
 
+// تدرّج واحد مشترك: كل خانة كانت تبني فراشاتها الخاصة بها في كل تركيب.
+private val CellBrush = Brush.linearGradient(listOf(CellTop, CellBottom))
+
 // نصف قطر الريل: 9:16 مثل تبويب الريلز في إنستغرام.
 private const val REEL_ASPECT = 9f / 16f
 private const val GRID_COLUMNS = 3
+
+// أكبر بعد مطلوب لغلاف الخانة بالبكسل: تُفكّ الصورة على مقاسها تقريباً
+// بدل فكّ صورة إنستغرام الكاملة ثم تصغيرها على الشاشة.
+private const val THUMB_TARGET_PX = 360
 
 // السحب التلقائي: إذا وصل الريل المحمول إلى هذا الشريط من الحافة تحرّكت
 // الشبكة تحته بسرعة تكبر كلما غاص في الشريط، فتصل يد المالك لأي خانة.
@@ -174,6 +181,14 @@ fun ReelsRoute(container: AppContainer) {
     // الخانة التي فُتحت لها القائمة السفلية، والريل الذي يُعدَّل موعده.
     var sheetFor by remember { mutableStateOf<SavedItem?>(null) }
     var editingFor by remember { mutableStateOf<SavedItem?>(null) }
+
+    // تعتيم واحد يحسبه القريد مرة واحدة وترثه الخانات، بدل أن يملك كل خانة
+    // أنيميشن تعتيم خاصاً بها يعمل وهو في حالته الطبيعية بلا سبب.
+    val sheetDim by animateFloatAsState(
+        targetValue = if (sheetFor != null) 0.30f else 1f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "grid-dim",
+    )
 
     // سحب الريل: الترتيب المحلي تحت الإصبع، وإزاحته عن خانته الأولى.
     val gridState = rememberLazyGridState()
@@ -308,20 +323,27 @@ fun ReelsRoute(container: AppContainer) {
                         contentType = { _, _ -> "reel" },
                     ) { _, item ->
                         ReelCell(
-                            // ظهور الخانة الجديدة وانزلاق الباقي عند الحذف. الريل
-                            // المسحوب يبقى شفافاً هنا وتُعرض نسخته فوق الشبكة.
-                            modifier = Modifier.animateItem(),
+                            // ظهور الخانة الجديدة وانزلاق الباقي عند الحذف. أثناء
+                            // السحب يتغيّر الترتيب كل إطار، فأنيميشن الموضع لكل
+                            // خانة يصبح هو نفسه سبب التقطيع: نتركه هنا فورياً.
+                            modifier = if (dragId == null) Modifier.animateItem() else Modifier,
                             item = item,
                             clock = clock,
                             // بقية الشبكة تبهت والخانة المفتوحة إعداداتها تبرز.
-                            dimmed = sheetItem != null && sheetItem?.id != item.id,
+                            dimAlpha = if (sheetItem != null && sheetItem?.id != item.id) {
+                                sheetDim
+                            } else {
+                                1f
+                            },
                             focused = sheetItem?.id == item.id,
                             images = images,
                             download = downloads[item.id],
                             exit = exits[item.id],
-                            dragging = drag?.id == item.id,
-                            dragOffset = drag?.takeIf { it.id == item.id }?.offset ?: Offset.Zero,
-                            hidden = drag?.id == item.id,
+                            // الخانة المسحوبة مخفية وتُرسم نسختها فوق الشبكة، فهي
+                            // لا تحتاج شيئاً من إزاحة الإصبع: قراءة الإزاحة هنا كانت
+                            // تُعيد تركيب كل الخانات في كل إطار من إطارات السحب.
+                            dragging = dragId == item.id,
+                            hidden = dragId == item.id,
                             onDragStart = { cell ->
                                 drag = ReelDrag(item.id, shown, Offset.Zero, cell)
                             },
@@ -611,13 +633,13 @@ private fun ReelCell(
     modifier: Modifier = Modifier,
     item: SavedItem,
     clock: StateFlow<Long>,
-    dimmed: Boolean,
+    // شفافية الخانة جاهزة من القريد: لا أنيميشن تعتيم داخل كل خانة.
+    dimAlpha: Float,
     focused: Boolean,
     images: AvatarLoader,
     download: DownloadUi?,
     exit: ReelExitKind?,
     dragging: Boolean,
-    dragOffset: Offset,
     // الخانة الأصلية للريل المسحوب: تبقى في مكانها وتستقبل الإصبع لكن بلا رسم.
     hidden: Boolean = false,
     // نسخة العرض في الطبقة العليا لا تتفاعل مع اللمس.
@@ -629,73 +651,84 @@ private fun ReelCell(
     onClick: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    val thumbnail by produceState<ImageBitmap?>(initialValue = null, item.thumbnail) {
-        value = item.thumbnail
-            ?.takeIf { it.isNotBlank() }
-            ?.let { url -> images.load(url, targetSize = 360) }
+    // الغلاف يُقرأ أولاً من الكاش بشكل متزامن، فالخانة التي تعود إلى الشاشة
+    // بعد تمرير ترسم صورتها في أول إطار بدل أن تعيد تنزيلها من الشبكة.
+    val cached = remember(item.thumbnail) { images.peek(item.thumbnail, THUMB_TARGET_PX) }
+    val thumbnail by produceState<ImageBitmap?>(initialValue = cached, item.thumbnail) {
+        if (value == null) {
+            value = item.thumbnail
+                ?.takeIf { it.isNotBlank() }
+                ?.let { url -> images.load(url, targetSize = THUMB_TARGET_PX) }
+        }
     }
 
     val bitmap = thumbnail
     val processing = item.isProcessing()
     val busy = download?.running == true
 
-    // ظهور الغلاف بتلاشي بدل ما يقفز الصورة دفعة واحدة، وشريط التحميل يتقدّم بنعومة.
-    val thumbAlpha by animateFloatAsState(
-        targetValue = if (bitmap != null) 1f else 0f,
-        animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing),
-        label = "thumb-alpha",
-    )
-    val downloadFraction by animateFloatAsState(
-        targetValue = ((download?.percent ?: 0).coerceIn(0, 100)) / 100f,
-        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-        label = "download-fraction",
-    )
-    // تعتيم ناعم لبقية الشبكة، وإطار ملوّن حول الريل المفتوح.
-    val dimAlpha by animateFloatAsState(
-        targetValue = if (dimmed) 0.30f else 1f,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-        label = "cell-dim",
-    )
+    // ظهور الغلاف بتلاشي بدل ما يقفز الصورة دفعة واحدة. لكن الخانة التي جاء
+    // غلافها من الكاش — وهي الحالة الغالبة أثناء التمرير — ترسمه في أول إطار
+    // بلا أنيميشن أصلاً، فلا نُشغّل أنيميشن لكل خانة تدخل الشاشة.
+    val thumbAlpha = if (cached == null) {
+        animateFloatAsState(
+            targetValue = if (bitmap != null) 1f else 0f,
+            animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing),
+            label = "thumb-alpha",
+        )
+    } else {
+        null
+    }
+    // شريط التحميل يتحرّك بنعومة، والخانة التي لا تحمّل شيئاً لا تملك أنيميشن.
+    val downloadFraction: Float = if (busy) {
+        animateFloatAsState(
+            targetValue = ((download?.percent ?: 0).coerceIn(0, 100)) / 100f,
+            animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+            label = "download-fraction",
+        ).value
+    } else {
+        0f
+    }
 
     // خروج الريل بعد النشر/التنظيف: نخفت المحتوى، نظهر علامة الصح، ثم نختفي.
-    val exitContentAlpha = remember { Animatable(1f) }
-    val exitCellAlpha = remember { Animatable(1f) }
-    val exitCellScale = remember { Animatable(1f) }
-    LaunchedEffect(exit) {
-        if (exit == null) {
-            exitContentAlpha.snapTo(1f)
-            exitCellAlpha.snapTo(1f)
-            exitCellScale.snapTo(1f)
-        } else if (exit == ReelExitKind.Published || exit == ReelExitKind.CleanupDone) {
-            exitContentAlpha.snapTo(1f)
-            exitCellAlpha.snapTo(1f)
-            exitCellScale.snapTo(1f)
+    // ثلاث حالة أنيميشن تُركَّب فقط في الخانة التي تخرج فعلاً.
+    val exiting = exit == ReelExitKind.Published || exit == ReelExitKind.CleanupDone
+    val exitContentAlpha = if (exiting) remember { Animatable(1f) } else null
+    val exitCellAlpha = if (exiting) remember { Animatable(1f) } else null
+    val exitCellScale = if (exiting) remember { Animatable(1f) } else null
+    if (exiting && exitContentAlpha != null && exitCellAlpha != null && exitCellScale != null) {
+        LaunchedEffect(exit) {
             delay(420) // نترك علامة الصح تظهر بوضوح أولاً
             launch { exitContentAlpha.animateTo(0f, tween(360, easing = FastOutSlowInEasing)) }
             delay(if (exit == ReelExitKind.CleanupDone) 1200 else 900)
             launch { exitCellAlpha.animateTo(0f, tween(460, easing = FastOutSlowInEasing)) }
             exitCellScale.animateTo(0.92f, tween(460, easing = FastOutSlowInEasing))
-        } else {
-            exitContentAlpha.snapTo(1f)
-            exitCellAlpha.snapTo(1f)
-            exitCellScale.snapTo(1f)
         }
     }
 
     val haptics = LocalHapticFeedback.current
+    // طبقة الرسم تُضاف فقط عند وجود ما يستحقّها: خانة ساكنة في شبكة من 40 خانة
+    // لا تحتاج طبقة خاصة. والقيم المتحرّكة تُقرأ داخل lambda الرسم لا في
+    // التركيب، فلا يُعاد تركيب الخانة في كل إطار أثناء السحب أو الخروج.
+    val needsLayer = hidden || exiting || dragging || dimAlpha != 1f
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(REEL_ASPECT)
             .clip(RoundedCornerShape(6.dp))
-            .background(Brush.linearGradient(listOf(CellTop, CellBottom)))
-            .graphicsLayer(
-                alpha = if (hidden) 0f else dimAlpha * exitCellAlpha.value,
-                translationX = dragOffset.x,
-                translationY = dragOffset.y,
-                scaleX = (if (dragging) 1.06f else 1f) * exitCellScale.value,
-                scaleY = (if (dragging) 1.06f else 1f) * exitCellScale.value,
+            .background(CellBrush)
+            .then(
+                if (needsLayer) {
+                    Modifier.graphicsLayer {
+                        alpha = if (hidden) 0f else dimAlpha * (exitCellAlpha?.value ?: 1f)
+                        val scale = (if (dragging) 1.06f else 1f) *
+                            (exitCellScale?.value ?: 1f)
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                } else {
+                    Modifier
+                },
             )
             .then(
                 if (focused || dragging) {
@@ -727,27 +760,36 @@ private fun ReelCell(
                 onClick = onClick,
             ),
     ) {
-        val contentAlpha = if (exit == ReelExitKind.Published || exit == ReelExitKind.CleanupDone) {
-            exitContentAlpha.value
-        } else {
-            1f
-        }
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer(alpha = contentAlpha),
+                .then(
+                    // القراءة داخل الرسم لا في التركيب: الخانة الخارجة تخفت 60 إطاراً
+                    // وإعادة تركيب محتواها كل إطار عمل ثقيل بلا فائدة.
+                    if (exitContentAlpha != null) {
+                        Modifier.graphicsLayer { alpha = exitContentAlpha.value }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             if (item.ingest == null) {
                 if (bitmap != null) {
                     // الغلاف خلفية باهتة: نخفض شفافيته ثم نعتّمه حتى يبرز التاريخ في وسطه.
+                    // الشفافية الثابتة تُدمج في الرسم نفسه، فلا طبقة رسم إضافية لكل خانة.
+                    // وتلاشي الظهور — إن وُجد — يُقرأ داخل الرسم لا في التركيب.
                     Image(
                         bitmap = bitmap,
                         contentDescription = reelLabel(item),
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer(alpha = 0.55f * thumbAlpha),
+                        alpha = 0.55f,
+                        modifier = if (thumbAlpha != null) {
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = thumbAlpha.value }
+                        } else {
+                            Modifier.fillMaxSize()
+                        },
                     )
                     Box(
                         Modifier
@@ -1714,13 +1756,12 @@ private fun DragPreview(
         ReelCell(
             item = target,
             clock = clock,
-            dimmed = false,
+            dimAlpha = 1f,
             focused = false,
             images = images,
             download = downloads[target.id],
             exit = null,
             dragging = true,
-            dragOffset = Offset.Zero,
             interactive = false,
             onDragStart = {},
             onDrag = {},
