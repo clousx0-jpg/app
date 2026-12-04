@@ -3,13 +3,14 @@ package com.brainrot.pigeon.ui
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.brainrot.pigeon.data.PublishSchedule
+import com.brainrot.pigeon.data.ArchiveState
 import com.brainrot.pigeon.data.IngestPhase
+import com.brainrot.pigeon.data.PublishSchedule
 import com.brainrot.pigeon.data.SavedItem
 import com.brainrot.pigeon.data.SavedRepository
 import com.brainrot.pigeon.data.ScheduleSlots
 import com.brainrot.pigeon.data.ServerSchedule
-import com.brainrot.pigeon.data.isPublishing
+import com.brainrot.pigeon.data.mergeSchedules
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -114,11 +115,11 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
                     val moved = pending[item.id]
                     when {
                         moved != null -> item.copy(
-                            schedule = (mergeLiveSchedule(fromServer, item.schedule) ?: PublishSchedule())
+                            schedule = (mergeSchedules(fromServer, item.schedule) ?: PublishSchedule())
                                 .copy(at = moved, state = ScheduleSlots.STATE_SCHEDULED),
                         )
 
-                        else -> item.copy(schedule = mergeLiveSchedule(fromServer, item.schedule))
+                        else -> item.copy(schedule = mergeSchedules(fromServer, item.schedule))
                     }
                 }
                 // الأقرب موعداً أولاً: نفس ترتيب النشر على الخادم، وغير المجدول آخراً.
@@ -371,7 +372,7 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
                     when (ingest.phase) {
                         IngestPhase.LOADING -> {
                             val since = startedAt.getOrPut(item.id) { System.currentTimeMillis() }
-                            val failed = item.archiveState == "failed" ||
+                            val failed = item.archiveState == ArchiveState.FAILED ||
                                 System.currentTimeMillis() - since >= INGEST_TIMEOUT_MS
                             when {
                                 item.isIngestComplete() && marked.add(item.id) -> launch {
@@ -379,7 +380,7 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
                                 }
 
                                 failed && marked.add(item.id) -> launch {
-                                    repository.markIngestFailed(item.id, "timeout")
+                                    repository.markIngestFailed(item.id)
                                 }
                             }
                         }
@@ -418,7 +419,7 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
     private fun pollArchives() {
         viewModelScope.launch {
             while (isActive) {
-                val processing = live.value.any { it.isProcessing }
+                val processing = live.value.any { it.isProcessing() }
                 // نزامن دائماً: الريل المنشور يختفي من القائمة والقاعدة بلا حاجة
                 // لإغلاق التطبيق وفتحه من جديد.
                 repository.syncFromRemote()
@@ -430,53 +431,5 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
     }
 }
 
-private val SavedItem.isProcessing: Boolean
-    get() = archiveState == "queued" || archiveState == "downloading" || archiveState == "storing"
-
-/** الريل مسجّل فعلاً في قسم reels في Firebase. */
-private fun SavedItem.isReelRegistered(): Boolean = registered
-
-/** الموعد مكتوب فعلاً في قسم schedules في Firebase (لا مجرد موعد محلي). */
-private fun SavedItem.isScheduleRegistered(): Boolean = scheduleSynced
-
-/** الفيديو منزّل ومحفوظ فعلاً في تخزين Cloudflare (R2). */
-private fun SavedItem.isCloudSaved(): Boolean =
-    archiveState == "ready" && !downloadUrl.isNullOrBlank()
-
 /** اكتملت خطوات الإضافة الثلاث فعلياً، لا بمؤقت محلي. */
 private fun SavedItem.isIngestComplete(): Boolean = isIngestReady()
-
-/** الريل يدخل في السحب فقط إن كان مجدولاً وليس في طريق النشر الآن. */
-private fun SavedItem.canReorder(): Boolean {
-    val scheduled = schedule ?: return false
-    return scheduled.at > 0L && !scheduled.isPublishing
-}
-
-private fun mergeLiveSchedule(server: PublishSchedule?, local: PublishSchedule?): PublishSchedule? {
-    if (server == null) return local
-    if (local == null) return server
-    val serverRich = server.stageAt > 0L || server.cleanupAt > 0L || server.cleanupActive ||
-        server.cleanupR2Deleted || !server.cleanupRecordsPresent || !server.cleanupError.isNullOrBlank()
-    val localRich = local.stageAt > 0L || local.cleanupAt > 0L || local.cleanupActive ||
-        local.cleanupR2Deleted || !local.cleanupRecordsPresent || !local.cleanupError.isNullOrBlank()
-    val preferServer = server.state != local.state || serverRich || !localRich
-    val base = if (preferServer) server else local
-    val other = if (preferServer) local else server
-    return base.copy(
-        at = if (base.at > 0L) base.at else other.at,
-        timezone = base.timezone.ifBlank { other.timezone },
-        error = base.error ?: other.error,
-        attempts = maxOf(base.attempts, other.attempts),
-        containerId = base.containerId ?: other.containerId,
-        mediaId = base.mediaId ?: other.mediaId,
-        publishedAt = maxOf(base.publishedAt, other.publishedAt),
-        stageAt = maxOf(base.stageAt, other.stageAt),
-        cleanupAt = maxOf(base.cleanupAt, other.cleanupAt),
-        manualPublish = base.manualPublish || other.manualPublish,
-        publishSource = base.publishSource ?: other.publishSource,
-        cleanupError = base.cleanupError ?: other.cleanupError,
-        cleanupActive = base.cleanupActive || other.cleanupActive,
-        cleanupR2Deleted = base.cleanupR2Deleted || other.cleanupR2Deleted,
-        cleanupRecordsPresent = base.cleanupRecordsPresent && other.cleanupRecordsPresent,
-    )
-}

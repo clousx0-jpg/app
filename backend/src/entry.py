@@ -189,6 +189,10 @@ BROWSER_UA = (
 
 TIKTOK_VIDEO_RE = re.compile(r"/(?:video|v|photo)/(\d{6,30})")
 
+# رابط الفيديو المختصر `/v/<رقم>.html` (نفس ما يقبله التطبيق في
+# `SchedulePolicy.canScheduleUrl`) — نميّزه عن أي مسار آخر في تيك توك.
+TIKTOK_SHORT_PATH_RE = re.compile(r"^/v/\d{6,30}")
+
 # كوكيز الجلسة التي تُشترط لروابط `playAddr` من الموقع (`*-prime.tiktok.com`)
 # ترد 403 بدونها، فنأخذها من نفس استجابة الصفحة.
 TIKTOK_COOKIES = ("tt_chain_token", "tt_csrf_token", "ttwid", "msToken")
@@ -335,12 +339,25 @@ def _is_media_host(host):
 
 
 def _tiktok_link(link):
-    """يرجّع الرابط إذا كان تيك توك (فيديو كامل أو رابط مختصر) وإلا None."""
+    """يرجّع الرابط إذا كان فيديو تيك توك (كامل أو مختصر) وإلا None.
+
+    نفس قواعد التطبيق في `SchedulePolicy.canScheduleUrl`: لا نقبل بروفايل
+    ولا صوتاً ولا صفحة عامة، حتى لا يُسجَّل ريل لن يستطيع الخادم أرشفته.
+    """
     parsed = urlparse(link)
     host = (parsed.hostname or "").lower()
     if host not in TIKTOK_HOSTS:
         return None
-    return link
+    path = parsed.path or ""
+    if host.startswith("vm.") or host.startswith("vt."):
+        return link
+    if path.startswith("/t/"):
+        return link
+    if "/video/" in path:
+        return link
+    if TIKTOK_SHORT_PATH_RE.match(path):
+        return link
+    return None
 
 
 def _tiktok_video_id(link):

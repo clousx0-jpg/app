@@ -71,38 +71,13 @@ class SavedRepository(
     /** معرّفات ظهرت لها علامة خروج مرة واحدة: لا نعيد الأنيميشن كل مزامنة. */
     private val exitedIds = mutableSetOf<String>()
 
-    private val _publishedExits = MutableSharedFlow<SavedItem>(extraBufferCapacity = 16)
     private val _cleanupExits = MutableSharedFlow<SavedItem>(extraBufferCapacity = 16)
-
-    /**
-     * الريلز التي نُشرت للتوّ. تُبثّ قبل حذفها من القائمة حتى تعرض الشبكة
-     * علامة الصح وأنيميشن الاختفاء بدل أن تختفي الخانة فجأة.
-     */
-    val publishedExits: SharedFlow<SavedItem> = _publishedExits.asSharedFlow()
 
     /** ريلز اكتمل تنظيفها على الخادم؛ تعرض الشبكة تأكيد التنظيف ثم تختفي. */
     val cleanupExits: SharedFlow<SavedItem> = _cleanupExits.asSharedFlow()
 
     val items: Flow<List<SavedItem>> = context.savedStore.data.map { prefs ->
         decode(prefs[SAVED_ITEMS_KEY])
-    }
-
-    suspend fun add(item: SavedItem) {
-        context.savedStore.edit { prefs ->
-            val current = decode(prefs[SAVED_ITEMS_KEY])
-            val next = (listOf(item) + current.filterNot { it.id == item.id })
-                .take(MAX_SAVED_ITEMS)
-            prefs[SAVED_ITEMS_KEY] = json.encodeToString(next)
-        }
-
-        // الرفع لا يعطّل الواجهة ولا ينتهي بإغلاق شاشة المشاركة.
-        if (item.url != null) {
-            scope.launch {
-                register(item)
-                // موعد مضى لا يُرفع أبداً: لو رُفع لعاد الـWorker ونشره مرة ثانية.
-                item.schedule?.future()?.let { pushSchedule(item.id, it.at) }
-            }
-        }
     }
 
     /**
@@ -117,7 +92,7 @@ class SavedRepository(
         if (items.isEmpty()) return
 
         val ids = items.mapTo(HashSet(items.size)) { it.id }
-        // نفس ترتيب `add` المتكرر: آخر ما وُورِد يبقى في رأس القائمة.
+        // آخر ما وُورِد يبقى في رأس القائمة (ترتيب الوصول من شاشة المشاركة).
         val ordered = items.asReversed()
         // ما يصل هنا قد يصل من مسارات مختلفة؛ نُبعد تكرار المعرّف نفسه.
         val batch = ordered.distinctBy { it.id }
@@ -127,7 +102,10 @@ class SavedRepository(
             prefs[SAVED_ITEMS_KEY] = json.encodeToString((batch + current).take(MAX_SAVED_ITEMS))
         }
 
-        val uploadable = batch.filter { it.url != null }
+        // يُسجَّل في Firebase فقط ما يستطيع الـWorker أرشفته فعلاً (ريل إنستغرام
+        // أو فيديو تيك توك). رفع رابط آخر كان يرتد بردّ من الخادم فيظهر على
+        // الخانة فشل إضافة كاذب، مع أن الرابط محفوظ محلياً بلا مشكلة.
+        val uploadable = batch.filter { SchedulePolicy.canScheduleUrl(it.url) }
         if (uploadable.isEmpty()) return
 
         // الرفع لا يعطّل الواجهة ولا ينتهي بإغلاق شاشة المشاركة.
@@ -258,7 +236,7 @@ class SavedRepository(
     private suspend fun pushSchedule(id: String, at: Long) {
         val saved = archive.setSchedule(id, at).getOrNull()
         if (saved == null) {
-            markIngestFailed(id, "schedule")
+            markIngestFailed(id)
             return
         }
         saveSchedule(id, saved, synced = true)
@@ -356,7 +334,13 @@ class SavedRepository(
             // فقط ما فشل رفعه يُعاد رفعه: السجل الذي رُفع ثم اختفى من الخادم
             // حُذف هناك (بعد النشر أو يدوياً) ولا يجوز أن يعود للحياة، إلا إذا
             // كان في طور نشر/تنظيف نتابعه حتى نعرض تأكيد التنظيف.
-            pending = local.filter { it.url != null && !it.registered && it.id !in activePublishIds }
+            // والروابط التي لا يقبلها الخادم أصلاً لا تُرفع: الرفع كان يردّ برفض
+            // فيبقى العنصر "غير مسجّل" ويُعاد رفعه في كل مزامنة بلا نهاية.
+            pending = local.filter {
+                !it.registered &&
+                    SchedulePolicy.canScheduleUrl(it.url) &&
+                    it.id !in activePublishIds
+            }
 
             // LinkedHashMap: سجلات Firebase أولاً ثم ما هو محلي فقط.
             val merged = LinkedHashMap<String, SavedItem>()
@@ -392,7 +376,7 @@ class SavedRepository(
                     )
                 } else {
                     merged[item.id] = existing.copy(
-                        schedule = mergeSchedule(existing.schedule, schedule),
+                        schedule = mergeSchedules(schedule, existing.schedule),
                         scheduleSynced = existing.scheduleSynced || item.scheduleSynced || remoteHasSchedule,
                         ingest = existing.ingest ?: item.ingest,
                     )
@@ -404,11 +388,10 @@ class SavedRepository(
                 .take(MAX_SAVED_ITEMS)
 
             toArchive = next.filter {
-                it.url != null &&
-                    it.registered &&
-                    isArchivable(it.url) &&
+                it.registered &&
+                    SchedulePolicy.canScheduleUrl(it.url) &&
                     !activePublishIds.contains(it.id) &&
-                    (it.archiveState == null || (it.archiveState == "failed" && it.downloadUrl.isNullOrBlank()))
+                    (it.archiveState == null || (it.archiveState == ArchiveState.FAILED && it.downloadUrl.isNullOrBlank()))
             }
 
             // لا نكتب إذا ما تغيّر شيء، حتى لا تُعاد الواجهة كل ثانية.
@@ -437,46 +420,14 @@ class SavedRepository(
         takeIf { at > System.currentTimeMillis() + 60_000L }
 
     /**
-     * يدمج حالتين لنفس الريل بدون فقدان معلومات التنظيف الحية. لقطة الخادم أغنى
-     * أثناء النشر/التنظيف؛ Firebase قد يصل متأخراً لكن يبقى مصدراً رسمياً للحالة.
-     */
-    private fun mergeSchedule(existing: PublishSchedule?, incoming: PublishSchedule?): PublishSchedule? {
-        if (existing == null) return incoming
-        if (incoming == null) return existing
-        val incomingRich = incoming.stageAt > 0L || incoming.cleanupAt > 0L ||
-            incoming.cleanupActive || incoming.cleanupR2Deleted || !incoming.cleanupRecordsPresent ||
-            !incoming.cleanupError.isNullOrBlank()
-        val existingRich = existing.stageAt > 0L || existing.cleanupAt > 0L ||
-            existing.cleanupActive || existing.cleanupR2Deleted || !existing.cleanupRecordsPresent ||
-            !existing.cleanupError.isNullOrBlank()
-        val preferIncoming = incoming.state != existing.state || incomingRich || !existingRich
-        val base = if (preferIncoming) incoming else existing
-        val other = if (preferIncoming) existing else incoming
-        return base.copy(
-            at = if (base.at > 0L) base.at else other.at,
-            timezone = base.timezone.ifBlank { other.timezone },
-            error = base.error ?: other.error,
-            attempts = maxOf(base.attempts, other.attempts),
-            containerId = base.containerId ?: other.containerId,
-            mediaId = base.mediaId ?: other.mediaId,
-            publishedAt = maxOf(base.publishedAt, other.publishedAt),
-            stageAt = maxOf(base.stageAt, other.stageAt),
-            cleanupAt = maxOf(base.cleanupAt, other.cleanupAt),
-            manualPublish = base.manualPublish || other.manualPublish,
-            publishSource = base.publishSource ?: other.publishSource,
-            cleanupError = base.cleanupError ?: other.cleanupError,
-            cleanupActive = base.cleanupActive || other.cleanupActive,
-            cleanupR2Deleted = base.cleanupR2Deleted || other.cleanupR2Deleted,
-            cleanupRecordsPresent = base.cleanupRecordsPresent && other.cleanupRecordsPresent,
-        )
-    }
-
-    /**
      * يضمن أن الريل مؤرشف في R2 ثم ينزّله إلى Downloads على الجهاز.
-     * [onProgress] من 0 إلى 100: 0..85 معالجة الخادم، 85..100 تحميل الملف.
+     * [onProgress] من 0 إلى 100 في كل المراحل: معالجة الخادم حتى 85، ثم تحميل
+     * الملف من 85 إلى 100.
      */
     suspend fun download(item: SavedItem, onProgress: (Int) -> Unit): Result<String> {
-        val archived = awaitArchive(item, onProgress).getOrElse { return Result.failure(it) }
+        val archived = awaitArchive(item) { percent ->
+            onProgress((percent * 85 / 100).coerceIn(0, 85))
+        }.getOrElse { return Result.failure(it) }
 
         return archive.downloadToDevice(archived) { fraction ->
             onProgress(85 + (fraction * 15f).toInt().coerceIn(0, 15))
@@ -489,7 +440,7 @@ class SavedRepository(
         onProgress: (Int) -> Unit,
     ): Result<SavedItem> {
         val current = item
-        if (current.archiveState == "ready" && !current.downloadUrl.isNullOrBlank()) {
+        if (current.isArchived()) {
             return Result.success(current)
         }
         if (!archive.configured) {
@@ -538,12 +489,12 @@ class SavedRepository(
 
             // النسبة لا ترجع للخلف أبداً أثناء المحاولة نفسها.
             best = maxOf(best, status.progress.coerceIn(0, 100))
-            onProgress(best * 85 / 100)
+            onProgress(best)
 
             when (status.state) {
-                "ready" -> {
+                ArchiveState.READY -> {
                     val archived = current.copy(
-                        archiveState = "ready",
+                        archiveState = ArchiveState.READY,
                         archiveProgress = 100,
                         downloadUrl = status.url?.takeIf { it.isNotBlank() },
                     )
@@ -551,7 +502,7 @@ class SavedRepository(
                     return Result.success(archived)
                 }
 
-                "failed" -> {
+                ArchiveState.FAILED -> {
                     lastError = status.error ?: lastError
                         ?: "the server could not archive this reel"
                     failures += 1
@@ -611,14 +562,14 @@ class SavedRepository(
         if (thumb != null && thumb != item.thumbnail) updateThumbnail(item.id, thumb)
 
         if (!remote.upload(item.copy(thumbnail = thumb))) {
-            markIngestFailed(item.id, "reel")
+            markIngestFailed(item.id)
             return
         }
         markRegistered(item.id)
 
         // الأرشفة في Cloudflare: ريلز إنستغرام وفيديوهات تيك توك.
         // فشل الطلب هنا قد يكون عابراً؛ الحالة الحقيقية تأتي من Firebase/archiveState.
-        if (isArchivable(link)) {
+        if (SchedulePolicy.canScheduleUrl(link)) {
             archive.request(item.copy(thumbnail = thumb), tiktok.resolve(link))
         }
     }
@@ -632,7 +583,12 @@ class SavedRepository(
         }
     }
 
-    suspend fun markIngestFailed(id: String, @Suppress("UNUSED_PARAMETER") step: String = "unknown") {
+    /**
+     * يعلن فشل الإضافة. لا يقلب الحالة إن كانت الخطوات الفعلية اكتملت، ولا
+     * يخزّن تفصيل الخطوة: الواجهة تعرض نجاحاً/فشلاً فقط، والسبب الحقيقي
+     * يبقى في حالة الأرشيف القادمة من الخادم.
+     */
+    suspend fun markIngestFailed(id: String) {
         context.savedStore.edit { prefs ->
             val next = decode(prefs[SAVED_ITEMS_KEY]).map { saved ->
                 if (saved.id != id) return@map saved
@@ -640,9 +596,9 @@ class SavedRepository(
                 if (ingest.phase != IngestPhase.LOADING) return@map saved
                 // إذا اكتملت الشروط الفعلية، لا نقلب الحالة إلى فشل بسبب خطأ عابر.
                 if (saved.isIngestReady()) {
-                    return@map saved.copy(ingest = ingest.copy(phase = IngestPhase.SUCCESS, error = null))
+                    return@map saved.copy(ingest = ingest.copy(phase = IngestPhase.SUCCESS))
                 }
-                saved.copy(ingest = ingest.copy(phase = IngestPhase.FAILED, error = step))
+                saved.copy(ingest = ingest.copy(phase = IngestPhase.FAILED))
             }
             prefs[SAVED_ITEMS_KEY] = json.encodeToString(next)
         }
@@ -655,7 +611,7 @@ class SavedRepository(
                 val ingest = saved.ingest ?: return@map saved
                 if (ingest.phase == IngestPhase.SUCCESS) return@map saved
                 if (ingest.phase == IngestPhase.LOADING || saved.isIngestReady()) {
-                    saved.copy(ingest = ingest.copy(phase = IngestPhase.SUCCESS, error = null))
+                    saved.copy(ingest = ingest.copy(phase = IngestPhase.SUCCESS))
                 } else {
                     saved
                 }
@@ -709,19 +665,5 @@ class SavedRepository(
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching { json.decodeFromString<List<SavedItem>>(raw) }
             .getOrDefault(emptyList())
-    }
-
-    /**
-     * الأرشفة تعمل لريلز إنستغرام وفيديوهات تيك توك فقط (لا بروفايلات تيك توك)،
-     * بنفس معرّفات الـWorker.
-     */
-    private fun isArchivable(link: String?): Boolean {
-        if (link == null) return false
-        if (link.contains("instagram.com")) return true
-        if (!link.contains("tiktok.com")) return false
-        return link.contains("/video/") ||
-            link.contains("vm.tiktok.com") ||
-            link.contains("vt.tiktok.com") ||
-            link.contains("/t/")
     }
 }

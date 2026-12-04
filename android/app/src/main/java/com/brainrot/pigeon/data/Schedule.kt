@@ -248,7 +248,9 @@ object SchedulePolicy {
         val host = uri.host?.lowercase(Locale.US) ?: return false
         val path = uri.path.orEmpty()
 
-        if (host == "instagram.com" || host.endsWith(".instagram.com")) {
+        if (host == "instagram.com" || host.endsWith(".instagram.com") ||
+            host == "instagr.am" || host.endsWith(".instagr.am")
+        ) {
             val code = instagramPost.find(path)?.groupValues?.getOrNull(1) ?: return false
             return !code.equals("audio", ignoreCase = true)
         }
@@ -262,4 +264,42 @@ object SchedulePolicy {
 
         return false
     }
+}
+
+/**
+ * يدمج حالتين لنفس الريل بدون فقدان معلومات التنظيف الحية. لقطة الخادم أغنى
+ * أثناء النشر/التنظيف؛ Firebase قد يصل متأخراً لكنه يبقى مصدراً رسمياً للحالة.
+ *
+ * دالة واحدة يستخدمها المستودع والبث الحيّ معاً، حتى لا تختلف النتيجة بين
+ * القائمة المخزّنة والقائمة المعروضة.
+ */
+fun mergeSchedules(incoming: PublishSchedule?, existing: PublishSchedule?): PublishSchedule? {
+    if (existing == null) return incoming
+    if (incoming == null) return existing
+    val incomingRich = incoming.stageAt > 0L || incoming.cleanupAt > 0L ||
+        incoming.cleanupActive || incoming.cleanupR2Deleted || !incoming.cleanupRecordsPresent ||
+        !incoming.cleanupError.isNullOrBlank()
+    val existingRich = existing.stageAt > 0L || existing.cleanupAt > 0L ||
+        existing.cleanupActive || existing.cleanupR2Deleted || !existing.cleanupRecordsPresent ||
+        !existing.cleanupError.isNullOrBlank()
+    val preferIncoming = incoming.state != existing.state || incomingRich || !existingRich
+    val base = if (preferIncoming) incoming else existing
+    val other = if (preferIncoming) existing else incoming
+    return base.copy(
+        at = if (base.at > 0L) base.at else other.at,
+        timezone = base.timezone.ifBlank { other.timezone },
+        error = base.error ?: other.error,
+        attempts = maxOf(base.attempts, other.attempts),
+        containerId = base.containerId ?: other.containerId,
+        mediaId = base.mediaId ?: other.mediaId,
+        publishedAt = maxOf(base.publishedAt, other.publishedAt),
+        stageAt = maxOf(base.stageAt, other.stageAt),
+        cleanupAt = maxOf(base.cleanupAt, other.cleanupAt),
+        manualPublish = base.manualPublish || other.manualPublish,
+        publishSource = base.publishSource ?: other.publishSource,
+        cleanupError = base.cleanupError ?: other.cleanupError,
+        cleanupActive = base.cleanupActive || other.cleanupActive,
+        cleanupR2Deleted = base.cleanupR2Deleted || other.cleanupR2Deleted,
+        cleanupRecordsPresent = base.cleanupRecordsPresent && other.cleanupRecordsPresent,
+    )
 }

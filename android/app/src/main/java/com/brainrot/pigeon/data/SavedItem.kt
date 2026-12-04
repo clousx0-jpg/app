@@ -13,8 +13,20 @@ enum class IngestPhase { LOADING, SUCCESS, FAILED }
 @Serializable
 data class IngestState(
     val phase: IngestPhase = IngestPhase.LOADING,
-    val error: String? = null,
 )
+
+/**
+ * حالات عقدة `/archive/<id>` في Firebase، كما يكتبها الـWorker وحده:
+ * تبدأ queued، تمرّ downloading ثم storing، وتنتهي ready أو failed.
+ * كل التطبيق يقرأ منها هذه الثوابت بدل نصوص متفرقة.
+ */
+object ArchiveState {
+    const val QUEUED = "queued"
+    const val DOWNLOADING = "downloading"
+    const val STORING = "storing"
+    const val READY = "ready"
+    const val FAILED = "failed"
+}
 
 /**
  * عنصر مجدول وصل عن طريق Share Sheet (رابط Reel/TikTok أو ملف وسائط).
@@ -26,8 +38,8 @@ data class IngestState(
  * لا فقط أنه محسوب محلياً.
  *
  * حقول الأرشيف يكتبها Worker على Cloudflare بعد ما ينزّل الريل ويخزنه في R2:
- * [archiveState] إحدى queued / downloading / storing / ready / failed،
- * و[archiveProgress] من 0 إلى 100، و[downloadUrl] رابط الملف المخزّن.
+ * [archiveState] إحدى قيم [ArchiveState]، و[archiveProgress] من 0 إلى 100،
+ * و[downloadUrl] رابط الملف المخزّن.
  */
 @Serializable
 data class SavedItem(
@@ -39,7 +51,6 @@ data class SavedItem(
     val filePath: String? = null,
     val fileName: String? = null,
     val mimeType: String? = null,
-    val remoteUrl: String? = null,
     /** رابط صورة غلاف الريل من إنستغرام (oEmbed). */
     val thumbnail: String? = null,
     val registered: Boolean = false,
@@ -54,9 +65,22 @@ data class SavedItem(
     val ingest: IngestState? = null,
     val createdAt: Long = 0L,
 ) {
-    fun isIngestReady(): Boolean =
-        registered &&
-            scheduleSynced &&
-            archiveState == "ready" &&
-            !downloadUrl.isNullOrBlank()
+
+    /** الملف منزّل ومحفوظ فعلاً في R2 وجاهز للتنزيل على الجهاز. */
+    fun isArchived(): Boolean = archiveState == ArchiveState.READY && !downloadUrl.isNullOrBlank()
+
+    /** اكتملت خطوات الإضافة الثلاث فعلياً: تسجيل، جدولة، أرشفة. */
+    fun isIngestReady(): Boolean = registered && scheduleSynced && isArchived()
+
+    /** الخادم ما زال يعالج الريل: تُعرض نسبة التقدّم على الخانة. */
+    fun isProcessing(): Boolean = when (archiveState) {
+        ArchiveState.QUEUED, ArchiveState.DOWNLOADING, ArchiveState.STORING -> true
+        else -> false
+    }
+
+    /** الريل يدخل في السحب وإعادة الترتيب فقط إن كان مجدولاً وليس في طريق النشر. */
+    fun canReorder(): Boolean {
+        val slot = schedule ?: return false
+        return slot.at > 0L && !slot.isPublishing
+    }
 }

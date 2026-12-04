@@ -106,11 +106,11 @@ import com.brainrot.pigeon.data.AvatarLoader
 import com.brainrot.pigeon.data.IngestPhase
 import com.brainrot.pigeon.data.IngestState
 import com.brainrot.pigeon.data.PublishSchedule
-import com.brainrot.pigeon.data.isPublishing
 import com.brainrot.pigeon.data.SavedItem
 import com.brainrot.pigeon.data.SchedulePlanner
 import com.brainrot.pigeon.data.SchedulePolicy
 import com.brainrot.pigeon.data.ScheduleSlots
+import com.brainrot.pigeon.data.isPublishing
 import com.brainrot.pigeon.ui.theme.Accent
 import com.brainrot.pigeon.ui.theme.Outline
 import com.brainrot.pigeon.ui.theme.TextMuted
@@ -483,7 +483,7 @@ private fun ReelSheet(
                 }
             }
 
-            if (isArchivable(item)) {
+            if (SchedulePolicy.canScheduleUrl(item.url)) {
                 SheetRow(
                     label = if (download?.running == true) {
                         stringResource(R.string.reel_downloading, downloadPercent)
@@ -637,9 +637,7 @@ private fun ReelCell(
     }
 
     val bitmap = thumbnail
-    val processing = item.archiveState == "queued" ||
-        item.archiveState == "downloading" ||
-        item.archiveState == "storing"
+    val processing = item.isProcessing()
     val busy = download?.running == true
 
     // ظهور الغلاف بتلاشي بدل ما يقفز الصورة دفعة واحدة، وشريط التحميل يتقدّم بنعومة.
@@ -709,7 +707,7 @@ private fun ReelCell(
             )
             // الضغط المطوّل بداية السحب: الحركة بعده تنقل الريل بين الخانات.
             .pointerInput(item.id, item.schedule?.at, item.schedule?.state, exit, interactive, item.ingest) {
-                if (exit != null || item.ingest != null || !interactive || !item.canDrag()) {
+                if (exit != null || item.ingest != null || !interactive || !item.canReorder()) {
                     return@pointerInput
                 }
                 detectDragGesturesAfterLongPress(
@@ -1188,7 +1186,7 @@ private fun IngestOverlay(
                         active = item.registered && !item.scheduleSynced,
                     )
                     Spacer(Modifier.height(6.dp))
-                    val cloudDone = item.archiveState == "ready" && !item.downloadUrl.isNullOrBlank()
+                    val cloudDone = item.isArchived()
                     val cloudLabel = if (!cloudDone && item.archiveProgress > 0) {
                         stringResource(R.string.ingest_step_cloud_progress, item.archiveProgress.coerceIn(0, 100))
                     } else {
@@ -1776,14 +1774,8 @@ private fun ReelDrag.moved(delta: Offset, gap: Float, range: IntRange): ReelDrag
 
 /** الخانات القابلة للسحب: مجدولة وليست في طريق النشر، وهي متجاورة في الترتيب. */
 private fun List<SavedItem>.reorderableRange(): IntRange {
-    val indices = indices.filter { this[it].canDrag() }
+    val indices = indices.filter { this[it].canReorder() }
     return if (indices.size < 2) IntRange.EMPTY else indices.first()..indices.last()
-}
-
-/** الريل قابل للسحب فقط إن كان مجدولاً وليس في طريق النشر الآن. */
-private fun SavedItem.canDrag(): Boolean {
-    val slotAt = schedule?.at ?: return false
-    return slotAt > 0L && schedule?.isPublishing != true
 }
 
 private fun reelLabel(item: SavedItem): String {
@@ -1795,22 +1787,8 @@ private fun reelLabel(item: SavedItem): String {
     return code ?: item.title?.takeIf { it.isNotBlank() } ?: item.platform
 }
 
-private fun isArchivable(item: SavedItem): Boolean {
-    val link = item.url
-    if (link != null) {
-        if (link.contains("instagram.com")) return true
-        if (link.contains("tiktok.com")) {
-            return link.contains("/video/") ||
-                link.contains("vm.tiktok.com") ||
-                link.contains("vt.tiktok.com") ||
-                link.contains("/t/")
-        }
-    }
-    return item.platform == "instagram" || item.platform == "tiktok"
-}
-
 private fun openReel(context: Context, item: SavedItem) {
-    val url = item.url ?: item.remoteUrl
+    val url = item.url
     if (url == null) {
         toast(context, context.getString(R.string.saved_no_content))
         return

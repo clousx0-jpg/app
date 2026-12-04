@@ -46,7 +46,10 @@ object ShareParser {
         val path = uri.path.orEmpty()
 
         return when {
-            host == "instagram.com" || host.endsWith(".instagram.com") ->
+            // instagr.am اختصار رسمي لإنستغرام؛ نعامله كإنستغرام حتى لا يقع
+            // في فرع "link" العام ثم يُجدول بلا أرشفة.
+            host == "instagram.com" || host.endsWith(".instagram.com") ||
+                host == "instagr.am" || host.endsWith(".instagr.am") ->
                 instagram(host, path)
 
             host == "tiktok.com" || host.endsWith(".tiktok.com") ->
