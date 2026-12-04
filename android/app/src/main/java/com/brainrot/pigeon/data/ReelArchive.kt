@@ -2,7 +2,6 @@ package com.brainrot.pigeon.data
 
 import android.content.ContentValues
 import android.content.Context
-import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore

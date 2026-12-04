@@ -14,7 +14,6 @@ import com.brainrot.pigeon.R
 
 // لوحة واحدة بلا أي لون: أبيض وأسود وتدرّجات رمادية محايدة بينهما فقط.
 val Background = Color(0xFF0B0B0B)
-val BarSurface = Color(0xFF121212)
 val CardSurface = Color(0xFF161616)
 val Bubble = Color(0xFF282828)
 val BubbleText = Color(0xFFD2D2D2)

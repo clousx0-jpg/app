@@ -120,8 +120,6 @@ object ScheduleSlots {
         return candidate
     }
 
-    fun isFuture(at: Long, now: Long = System.currentTimeMillis()): Boolean = at > now
-
     fun formatFull(epochMillis: Long): String =
         Instant.ofEpochMilli(epochMillis).atZone(zone).format(fullFormat)
 
@@ -177,18 +175,6 @@ object ScheduleSlots {
             String.format(Locale.US, "%d:%02d", minutes, secs)
         }
     }
-
-    /** 19 → 7، و 0 → 12، و 12 → 12. */
-    fun hour12(hour24: Int): Int {
-        val hour = hour24.coerceIn(0, 23) % 12
-        return if (hour == 0) 12 else hour
-    }
-
-    fun isPm(hour24: Int): Boolean = hour24 >= 12
-
-    /** 7 PM → 19، و 12 AM → 0، و 12 PM → 12. */
-    fun hour24(hour12: Int, pm: Boolean): Int =
-        (hour12.coerceIn(1, 12) % 12) + (if (pm) 12 else 0)
 }
 
 /**

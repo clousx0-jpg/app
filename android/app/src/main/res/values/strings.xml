@@ -16,11 +16,6 @@
     <string name="schedule_title">Schedule this reel</string>
     <string name="schedule_time_step">Pick the hour, the minute, and AM or PM.</string>
     <string name="schedule_date_step">Now pick the date.</string>
-    <string name="schedule_hour">Hour</string>
-    <string name="schedule_minute">Minute</string>
-    <string name="schedule_meridiem">AM / PM</string>
-    <string name="schedule_am">AM</string>
-    <string name="schedule_pm">PM</string>
     <string name="schedule_next">Next</string>
     <string name="schedule_back">Back</string>
     <string name="schedule_confirm">Schedule</string>
@@ -28,7 +23,6 @@
     <string name="schedule_zone">Africa/Algiers</string>
     <string name="schedule_publish_at">Publishes %1$s</string>
     <string name="schedule_past">Pick a future date and time</string>
-    <string name="schedule_today">Today · %1$s</string>
     <string name="schedule_auto_title">Automatic slot</string>
     <string name="schedule_auto_body">Every new reel is published two full days after the previous one, at 19:00 Algiers time.</string>
     <string name="schedule_change">Change date &amp; time</string>
@@ -37,9 +31,7 @@
     <string name="schedule_edit_title">Change date &amp; time</string>
     <string name="schedule_added">Scheduled for %1$s</string>
     <string name="schedule_added_many">Scheduled %1$d reels, first on %2$s</string>
-    <string name="schedule_scheduled">Scheduled</string>
     <string name="schedule_published">Published</string>
-    <string name="schedule_failed">Publish failed</string>
 
     <string name="reels_empty_title">No reels scheduled yet</string>
     <string name="reels_empty_body">Open Instagram or TikTok, tap Share on any reel or video, and pick brainrot.pigeon — it lands here instantly.</string>
@@ -56,8 +48,6 @@
     <string name="reel_settings">Reel settings</string>
     <string name="reel_no_date">Not scheduled</string>
     <string name="reel_countdown">in %1$s</string>
-    <string name="reel_countdown_now">publishing…</string>
-    <string name="reel_state_waiting">on the server…</string>
     <string name="reel_live_title">Firebase live</string>
     <string name="reel_live_stage_scheduled">Scheduled in Firebase</string>
     <string name="reel_live_stage_creating">Creating the Instagram container…</string>
@@ -75,7 +65,6 @@
     <string name="reel_live_cleanup_done">Cleanup confirmed</string>
     <string name="reel_live_cleanup_error">Cleanup issue: %1$s</string>
     <string name="reel_live_source_manual">Manual publish</string>
-    <string name="reel_live_source_schedule">Scheduled publish</string>
     <string name="reel_live_attempt">Attempt %1$d</string>
 
     <string name="ingest_title">Adding reel</string>
