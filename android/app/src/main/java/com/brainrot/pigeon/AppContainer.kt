@@ -9,6 +9,7 @@ import com.brainrot.pigeon.data.ReelThumbnails
 import com.brainrot.pigeon.data.SavedRepository
 import com.brainrot.pigeon.data.SettingsRepository
 import com.brainrot.pigeon.data.TikTokMedia
+import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +50,13 @@ class AppContainer(context: Context) {
     // صور أغلفة الريلز في الشبكة: الكاش بالبايت لا بالعدد. السقف يكفي 70+
     // غلافاً بحجم الخانة (360بك RGB_565 ≈ 460ك.ب)، فلا يخرج غلاف من الذاكرة
     // أثناء التمرير ولا يُعاد تنزيله عند الرجوع.
-    val reelImages = AvatarLoader(httpClient, maxBytes = 32 * 1024 * 1024)
+    // فوقه كاش على القرص في cacheDir: يبقى بعد إغلاق التطبيق، فإعادة فتحه
+    // ترسم الأغلفة من الملفات المحفوظة بلا أي طلب شبكة.
+    val reelImages = AvatarLoader(
+        client = httpClient,
+        maxBytes = 32 * 1024 * 1024,
+        diskDir = File(appContext.cacheDir, "reel-thumbs"),
+        diskBudgetBytes = 96L * 1024 * 1024,
+    )
     val profile = ProfileRepository(appContext, settings, httpClient)
 }

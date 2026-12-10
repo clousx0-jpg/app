@@ -6,18 +6,30 @@ import android.net.Uri
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
- * تحميل صورة البروفايل بدون مكتبات صور إضافية.
+ * تحميل صورة البروفايل وأغلفة الشبكة بدون مكتبات صور إضافية.
  * المفتاح هو مسار الصورة فقط، لأن روابط إنستغرام تُوقَّع من جديد مع كل طلب
  * (?oh=...&oe=...)، والمقارنة بالرابط الكامل كانت تسبب أنيميشن وهمي.
+ *
+ * الصورة تعيش في ثلاث طبقات:
+ * 1. الذاكرة [cache]: أول إطار للخانة بلا أي قراءة.
+ * 2. القرص [diskDir]: يبقى بعد إغلاق التطبيق، فإعادة الفتح لا تنزّل شيئاً.
+ * 3. الشبكة: آخر ملاذ، مرة واحدة لكل صورة.
  */
 class AvatarLoader(
     private val client: OkHttpClient,
@@ -25,6 +37,10 @@ class AvatarLoader(
     // سقف بالبايت بدل عدد الصور: أغلفة الشبكة تُفكّ RGB_565 بحجم مصغّر،
     // والسقف بالعدد كان يسمح بعشرات الصور الثقيلة فترتفع الذاكرة.
     maxBytes: Int = 0,
+    // مجلد الكاش على القرص يُمرَّر من AppContainer، فلا يحتاج الصنف Context.
+    private val diskDir: File? = null,
+    // سقف حجم المجلد: عند تجاوزه يُحذف الأقدم استخداماً حتى ثلاثة أرباعه.
+    private val diskBudgetBytes: Long = 0L,
 ) {
 
     private val cache: LruCache<String, ImageBitmap> = if (maxBytes > 0) {
@@ -40,6 +56,14 @@ class AvatarLoader(
     // طلب واحد لكل رابط: الخانات المتعددة التي تطلب الصورة نفسها في نفس اللحظة
     // تنتظر التحميل الجاري بدل أن تنزّل وتفكّ نفس الصورة أربع مرات.
     private val inflight = ConcurrentHashMap<String, CompletableDeferred<ImageBitmap?>>()
+
+    // عدّاد الكتابات: تنظيف المجلد لا يحتاج أن يعمل مع كل صورة.
+    private val diskWrites = AtomicInteger()
+
+    // حدّ لعدد الصور التي تُفكّ في اللحظة نفسها. أثناء التمرير تدخل الخانات
+    // الشاشة متتابعة، وبلا حدّ تُفكّ عشرات الصور معاً فتتنافس على المعالج
+    // وتُسقط الإطارات؛ ثلاث صور تكفي لملء الشاشة بأسرع من العين.
+    private val decodeSlots = Semaphore(3)
 
     fun cacheKey(url: String): String =
         runCatching { Uri.parse(url).path }.getOrNull() ?: url
@@ -76,6 +100,11 @@ class AvatarLoader(
             val loaded = withContext(Dispatchers.IO) { download(url, key, targetSize) }
             mine.complete(loaded)
             return loaded
+        } catch (cancel: CancellationException) {
+            // الخانة خرجت من الشاشة: نُنهي الطلب بلا نتيجة بدل أن ينتظر
+            // المنتظرون إلى الأبد، ثم نُعيد رمي الإلغاء كما يفرضه الـ coroutines.
+            mine.complete(null)
+            throw cancel
         } catch (error: Throwable) {
             mine.complete(null)
             return null
@@ -84,18 +113,58 @@ class AvatarLoader(
         }
     }
 
-    private fun download(url: String, key: String, targetSize: Int): ImageBitmap? = runCatching {
+    /**
+     * تغذية الكاش من القرص قبل وصول الإصبع إلى الخانة: لا تلمس الشبكة أبداً،
+     * ولو لم يكن للمفتاح ملف محفوظ تُترك الخانة لتحميلها العادي.
+     * تُستدعى عند تغيّر قائمة الريلز، فتكون أغلفة الجلسة السابقة في الذاكرة
+     * قبل أن يبدأ التمرير — وهذا ما يجعل أول فتح للتطبيق كأنه بلا تحميل.
+     */
+    suspend fun warm(urls: List<String>, targetSize: Int = 0) {
+        if (urls.isEmpty() || diskDir == null) return
+        withContext(Dispatchers.IO) {
+            for (url in urls) {
+                // أُلغيت المهمة (تغيّرت القائمة أو غادر المالك الشاشة): نتوقف
+                // فوراً بدل إكمال مئات القراءات التي لم يعد أحد ينتظرها.
+                if (!isActive) return@withContext
+                if (url.isBlank()) continue
+                val key = keyOf(url, targetSize)
+                if (cache.get(key) != null) continue
+                val bytes = readDisk(key) ?: continue
+                val decoded = decodeSlots.withPermit { decode(bytes, targetSize) } ?: continue
+                cache.put(key, decoded.asImageBitmap())
+            }
+        }
+    }
+
+    /** القرص أولاً، ثم الشبكة: الصورة المحفوظة لا تُطلب مرتين على الإطلاق. */
+    private suspend fun download(url: String, key: String, targetSize: Int): ImageBitmap? {
+        readDisk(key)?.let { bytes ->
+            val decoded = decodeSlots.withPermit { decode(bytes, targetSize) }
+            if (decoded != null) {
+                val image = decoded.asImageBitmap()
+                cache.put(key, image)
+                return image
+            }
+            // ملف تالف أو ناقص: نحذفه حتى يُنزَّل من جديد بدل أن يظل يخفق.
+            runCatching { diskFile(key)?.delete() }
+        }
+        return fetch(url, key, targetSize)
+    }
+
+    private suspend fun fetch(url: String, key: String, targetSize: Int): ImageBitmap? = runCatching {
         val request = Request.Builder()
             .url(url)
             .header("Referrer-Policy", "no-referrer")
             .build()
 
-        client.newCall(request).execute().use { response ->
+        val bytes = client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            val bytes = response.body?.bytes() ?: throw IOException("empty body")
-            val bitmap = decode(bytes, targetSize) ?: throw IOException("decode failed")
-            bitmap.asImageBitmap().also { cache.put(key, it) }
+            response.body?.bytes() ?: throw IOException("empty body")
         }
+        val bitmap = decodeSlots.withPermit { decode(bytes, targetSize) }
+            ?: throw IOException("decode failed")
+        writeDisk(key, bytes)
+        (bitmap as Bitmap).asImageBitmap().also { cache.put(key, it) }
     }.getOrNull()
 
     private fun decode(bytes: ByteArray, targetSize: Int): Bitmap? {
@@ -131,5 +200,68 @@ class AvatarLoader(
         var sample = 1
         while (longest / (sample * 2) >= targetSize) sample *= 2
         return sample
+    }
+
+    // ---- كاش القرص: ملف واحد لكل مفتاح، باسم مشتق من تجزئة المفتاح ----
+
+    private fun diskFile(key: String): File? {
+        val dir = diskDir ?: return null
+        return File(dir, hash(key))
+    }
+
+    private fun hash(key: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
+        val text = StringBuilder(digest.size * 2)
+        for (byte in digest) {
+            val value = byte.toInt() and 0xFF
+            text.append(HEX[value ushr 4]).append(HEX[value and 0x0F])
+        }
+        return text.toString()
+    }
+
+    private fun readDisk(key: String): ByteArray? {
+        val file = diskFile(key) ?: return null
+        val bytes = runCatching {
+            if (file.isFile) file.readBytes() else null
+        }.getOrNull() ?: return null
+        if (bytes.isEmpty()) return null
+        // لمس وقت التعديل يجعل الحذف عند الامتلاء يبدأ بالأقدم استخداماً.
+        runCatching { file.setLastModified(System.currentTimeMillis()) }
+        return bytes
+    }
+
+    private fun writeDisk(key: String, bytes: ByteArray) {
+        if (diskFile(key) == null || diskBudgetBytes <= 0L) return
+        runCatching {
+            val file = diskFile(key) ?: return@runCatching
+            file.parentFile?.mkdirs()
+            file.writeBytes(bytes)
+        }
+        if (diskWrites.incrementAndGet() % 8 == 0) trimDisk()
+    }
+
+    /**
+     * سقف صارم للمجلد: بدون هذا ينمو كاش القرص مع كل ريل جديد حتى يأكل مساحة
+     * الجهاز. عند التجاوز نحذف الأقدم استخداماً حتى ثلاثة أرباع السقف.
+     */
+    private fun trimDisk() {
+        if (diskBudgetBytes <= 0L) return
+        runCatching {
+            val files = diskDir?.listFiles()?.filter { it.isFile } ?: return@runCatching
+            var total = 0L
+            for (file in files) total += file.length()
+            if (total <= diskBudgetBytes) return@runCatching
+
+            val target = (diskBudgetBytes * 3) / 4
+            for (file in files.sortedBy { it.lastModified() }) {
+                if (total <= target) break
+                val length = file.length()
+                if (file.delete()) total -= length
+            }
+        }
+    }
+
+    private companion object {
+        val HEX = "0123456789abcdef".toCharArray()
     }
 }
