@@ -1,6 +1,7 @@
 package com.brainrot.pigeon.ui
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
@@ -122,8 +123,8 @@ import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -218,24 +219,59 @@ fun ReelsRoute(container: AppContainer) {
         images.warm(thumbUrls, THUMB_TARGET_PX)
     }
 
-    // جلب مسبق مثل إنستغرام: كل ما ظهرت صفوف جديدة في الشاشة نبدأ بتحميل
-    // أغلفة الصفوف التي تحتها مباشرة، فتُرسم من الكاش لحظة دخولها.
+    // جلب مسبق مثل إنستغرام: طابور دائم بعاملَين يعملان في الخلفية.
+    // التمرير لا يقطع التحميل الجاري، فتُرسم الصفوف القريبة من الذاكرة لحظة
+    // وصولها، ونجلب ما تحت الشاشة وما فوقها معاً لأن الإصبع يتحرك بالاتجاهين.
     val latestShown = rememberUpdatedState(shown)
+    val prefetchQueue = remember { Channel<String>(Channel.UNLIMITED) }
+    val queued = remember { HashSet<String>() }
+    LaunchedEffect(prefetchQueue) {
+        repeat(2) {
+            launch {
+                for (url in prefetchQueue) {
+                    images.load(url, targetSize = THUMB_TARGET_PX)
+                    queued.remove(url)
+                }
+            }
+        }
+    }
     LaunchedEffect(gridState) {
         snapshotFlow {
             val visible = gridState.layoutInfo.visibleItemsInfo
             (visible.firstOrNull()?.index ?: 0) to (visible.lastOrNull()?.index ?: -1)
         }
             .distinctUntilChanged()
-            .collectLatest { (_, last) ->
-                if (last < 0) return@collectLatest
+            .collect { (first, last) ->
+                if (last < 0) return@collect
                 val list = latestShown.value
                 val end = minOf(list.lastIndex, last + PREFETCH_CELLS)
                 for (index in (last + 1)..end) {
-                    val url = list[index].thumbnail ?: continue
-                    images.load(url, targetSize = THUMB_TARGET_PX)
+                    val url = list.getOrNull(index)?.thumbnail
+                    if (url != null && images.peek(url, THUMB_TARGET_PX) == null &&
+                        queued.add(url)
+                    ) {
+                        prefetchQueue.trySend(url)
+                    }
+                }
+                val start = maxOf(0, first - PREFETCH_CELLS)
+                for (index in start until first) {
+                    val url = list.getOrNull(index)?.thumbnail
+                    if (url != null && images.peek(url, THUMB_TARGET_PX) == null &&
+                        queued.add(url)
+                    ) {
+                        prefetchQueue.trySend(url)
+                    }
                 }
             }
+    }
+
+    // حارس الدرج: آخر لحظة خلت فيها الشبكة من التمرير. نقرة الإعدادات
+    // تُتجاهل أثناء التمرير وبعده مباشرة، فلا يفتح الدرج بالغلط والإصبع يمرّر.
+    var scrollIdleAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(gridState) {
+        snapshotFlow { gridState.isScrollInProgress }.collect { moving ->
+            if (!moving) scrollIdleAt = SystemClock.uptimeMillis()
+        }
     }
 
     // السحب التلقائي: بينما الريل معلّق تحت الإصبع، إذا غزا شريط الحافة تحرّكت
@@ -349,9 +385,9 @@ fun ReelsRoute(container: AppContainer) {
                     state = gridState,
                     columns = GridCells.Fixed(GRID_COLUMNS),
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    contentPadding = PaddingValues(1.dp),
+                    horizontalArrangement = Arrangement.spacedBy(1.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
                     itemsIndexed(
                         items = shown,
@@ -359,10 +395,9 @@ fun ReelsRoute(container: AppContainer) {
                         contentType = { _, _ -> "reel" },
                     ) { _, item ->
                         ReelCell(
-                            // ظهور الخانة الجديدة وانزلاق الباقي عند الحذف. أثناء
-                            // السحب يتغيّر الترتيب كل إطار، فأنيميشن الموضع لكل
-                            // خانة يصبح هو نفسه سبب التقطيع: نتركه هنا فورياً.
-                            modifier = if (dragId == null) Modifier.animateItem() else Modifier,
+                            // بلا أنيميشن موضع لكل خانة: إنستغرام يقفز الشبكة فوراً
+                            // عند الحذف، والأنيميشن لكل خانة عبء إضافي على التمرير.
+                            modifier = Modifier,
                             item = item,
                             clock = clock,
                             // بقية الشبكة تبهت والخانة المفتوحة إعداداتها تبرز.
@@ -402,7 +437,12 @@ fun ReelsRoute(container: AppContainer) {
                                     openReel(context, item)
                                 }
                             },
-                            onOpenSettings = { sheetFor = item },
+                            onOpenSettings = {
+                                val idle = SystemClock.uptimeMillis() - scrollIdleAt
+                                if (!gridState.isScrollInProgress && idle >= 250L) {
+                                    sheetFor = item
+                                }
+                            },
                         )
                     }
                 }
