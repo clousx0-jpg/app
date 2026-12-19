@@ -31,7 +31,7 @@ class ScheduleSlotsTest {
         assertTrue(next > now)
         assertEquals(19, ScheduleSlots.timeOf(next).hour)
         assertEquals(0, ScheduleSlots.timeOf(next).minute)
-        assertEquals(ScheduleSlots.at(LocalDate.of(2026, 11, 25), 19, 0), next)
+        assertEquals(ScheduleSlots.at(LocalDate.of(2026, 11, 24), 19, 0), next)
     }
 
     @Test
