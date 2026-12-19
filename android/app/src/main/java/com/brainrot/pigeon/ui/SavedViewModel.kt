@@ -51,7 +51,7 @@ private const val INGEST_TIMEOUT_MS = 180_000L
 
 // العدّ التنازلي وحالة النشر من الخادم وحده: نقرأ لقطة `/schedules` كل خمس
 // ثوانٍ، ونحرّك الساعة المعروضة من نفس نقطة وقت الخادم بين لقطة وأخرى.
-private const val SCHEDULE_POLL_MS = 5_000L
+private const val SCHEDULE_POLL_MS = 15_000L
 
 /** نقطة ساعة الخادم: وقته لحظة القراءة، وما مضى عليه بساعة الجهاز المستقرة. */
 private data class ClockAnchor(val serverTime: Long, val elapsed: Long)
@@ -182,8 +182,10 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
             }
         }
         viewModelScope.launch {
-            repository.ensureThumbnails()
+            // المزامنة أولاً حتى تصل المواعيد الجديدة بسرعة، ثم جدولة الأغلفة
+            // المنتهية في الخلفية (لا تحجب ظهور الشبكة).
             repository.syncFromRemote()
+            repository.ensureThumbnails()
         }
         // متابعة حيّة: تغييرات Firebase تصل فوراً وتنعكس على حالة الخانة.
         viewModelScope.launch { repository.observeRemote() }
@@ -201,7 +203,14 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
                 val anchor = clock.value
                 _serverNow.value =
                     anchor.serverTime + (SystemClock.elapsedRealtime() - anchor.elapsed)
-                delay(1_000L)
+                // العدّاد بالثواني لا يهم إلا لريل موعده قريب؛ لو كل المواعيد بعيدة
+                // نخفّض التحديث إلى كل ١٠ ثوانٍ فلا تُوقظ الشبكة كل ثانية.
+                val now = _serverNow.value
+                val soonest = serverSchedules.value.values
+                    .mapNotNull { schedule -> schedule.at.takeIf { it > 0L } }
+                    .minOrNull()
+                val soon = soonest != null && soonest - now <= 60L * 60L * 1000L
+                delay(if (soon) 1_000L else 10_000L)
             }
         }
         pollArchives()

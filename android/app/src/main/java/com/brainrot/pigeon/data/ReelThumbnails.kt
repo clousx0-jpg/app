@@ -21,6 +21,9 @@ private const val MOBILE_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
+// نجدّد الغلاف إذا بقي على انتهاء صلاحيته أقل من نصف يوم.
+private const val EXPIRY_MARGIN_MS = 12L * 60L * 60L * 1000L
+
 /** أول رابط صورة داخل صفحة تيك توك (الغلاف يظهر بصيغة `...cover:720:720.jpeg?...`). */
 private val PAGE_IMAGE = Regex("""https?://[^"'\s\\<>]+\.(?:jpe?g|webp)(?:\?[^"'\s\\<>]*)""")
 
@@ -47,6 +50,24 @@ class ReelThumbnails(private val client: OkHttpClient) {
             isTikTok(link) -> tiktokThumbnail(link)
             else -> null
         }
+    }
+
+    /**
+     * هل رابط الغلاف منتهي أو على وشك الانتهاء؟ روابط تيك توك موقّعة وتحمل
+     * `x-expires` بالثواني، وبعد انتهائها يردّ الخادم 403 فتختفي الصورة.
+     * أي رابط بلا هذا الحقل (مثل `/thumb/<id>` من الخادم) يبقى صالحاً.
+     */
+    fun isExpired(url: String?, now: Long = System.currentTimeMillis()): Boolean {
+        val link = url?.trim().orEmpty()
+        if (link.isEmpty()) return true
+        val query = runCatching { URI(link).rawQuery }.getOrNull() ?: return false
+        for (part in query.split('&')) {
+            val name = part.substringBefore('=')
+            if (!name.equals("x-expires", ignoreCase = true)) continue
+            val expiresAt = part.substringAfter('=', "").toLongOrNull() ?: continue
+            return expiresAt * 1000L <= now + EXPIRY_MARGIN_MS
+        }
+        return false
     }
 
     /** يستخرج كود الريل من رابط إنستغرام (reel/reels/p/tv). */

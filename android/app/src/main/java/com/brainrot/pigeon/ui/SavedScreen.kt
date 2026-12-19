@@ -66,6 +66,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -122,6 +123,8 @@ import kotlinx.coroutines.delay
 import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 // الشبكة بلا لون: رمادي فقط، والتعتيم والإطار الأبيض هما ما يميّز الحالة.
@@ -140,6 +143,10 @@ private const val GRID_COLUMNS = 3
 // أكبر بعد مطلوب لغلاف الخانة بالبكسل: تُفكّ الصورة على مقاسها تقريباً
 // بدل فكّ صورة إنستغرام الكاملة ثم تصغيرها على الشاشة.
 private const val THUMB_TARGET_PX = 360
+
+// مثل إنستغرام: نحمّل أغلفة الخانات التالية قبل وصول الإصبع إليها، فتظهر
+// الصورة فوراً أثناء السحب بدل أن تُفكّ في منتصف الإطار.
+private const val PREFETCH_CELLS = 6
 
 // السحب التلقائي: إذا وصل الريل المحمول إلى هذا الشريط من الحافة تحرّكت
 // الشبكة تحته بسرعة تكبر كلما غاص في الشريط، فتصل يد المالك لأي خانة.
@@ -206,8 +213,29 @@ fun ReelsRoute(container: AppContainer) {
     // أن يبدأ التمرير، فتُرسم الشبكة من الكاش بلا تنزيل ولا خانة رمادية.
     // المفتاح هو ترتيب الخادم لا [shown]: الأخير يتغيّر كل إطار أثناء السحب
     // فيُقطع الأثر ويعاد من أوله بلا فائدة.
-    LaunchedEffect(items) {
-        images.warm(items.mapNotNull { it.thumbnail }, THUMB_TARGET_PX)
+    val thumbUrls = remember(items) { items.mapNotNull { it.thumbnail } }
+    LaunchedEffect(thumbUrls) {
+        images.warm(thumbUrls, THUMB_TARGET_PX)
+    }
+
+    // جلب مسبق مثل إنستغرام: كل ما ظهرت صفوف جديدة في الشاشة نبدأ بتحميل
+    // أغلفة الصفوف التي تحتها مباشرة، فتُرسم من الكاش لحظة دخولها.
+    val latestShown = rememberUpdatedState(shown)
+    LaunchedEffect(gridState) {
+        snapshotFlow {
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            (visible.firstOrNull()?.index ?: 0) to (visible.lastOrNull()?.index ?: -1)
+        }
+            .distinctUntilChanged()
+            .collectLatest { (_, last) ->
+                if (last < 0) return@collectLatest
+                val list = latestShown.value
+                val end = minOf(list.lastIndex, last + PREFETCH_CELLS)
+                for (index in (last + 1)..end) {
+                    val url = list[index].thumbnail ?: continue
+                    images.load(url, targetSize = THUMB_TARGET_PX)
+                }
+            }
     }
 
     // السحب التلقائي: بينما الريل معلّق تحت الإصبع، إذا غزا شريط الحافة تحرّكت

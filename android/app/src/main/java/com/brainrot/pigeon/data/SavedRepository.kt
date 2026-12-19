@@ -24,7 +24,8 @@ import kotlinx.serialization.json.Json
 
 private val SAVED_ITEMS_KEY = stringPreferencesKey("saved_items_json")
 private const val MAX_SAVED_ITEMS = 300
-private const val MAX_THUMBNAIL_LOOKUPS = 30
+private const val MAX_THUMBNAIL_LOOKUPS = 300
+private const val THUMBNAIL_LOOKUPS_PARALLEL = 4
 private const val ARCHIVE_TIMEOUT_MS = 210_000L
 private const val REQUEST_RETRY_MS = 12_000L
 private const val STALL_MS = 25_000L
@@ -530,20 +531,22 @@ class SavedRepository(
     }
 
     /**
-     * يجيب صور الغلاف للريلز القديمة التي انضافت قبل إضافة الثمبنيل،
-     * بحد أقصى 30 محاولة في كل فتح للتطبيق.
+     * يجيب أغلفة الريلز التي لا غلاف لها، ويجدّد الأغلفة المنتهية صلاحيتها
+     * (روابط تيك توك الموقّعة تنتهي بعد يوم أو يومين فيردّ الخادم 403).
+     * يُحفظ الغلاف الجديد محلياً وفي Firebase معاً حتى يظهر على كل الأجهزة.
      */
     suspend fun ensureThumbnails() {
         val local = readLocal()
+        val byId = local.associateBy { it.id }
 
-        // البحث عن الأغلفة يجري بالتوازي (ثلاثة في المرة) بدل سلسلة طويلة،
-        // والحفظ يبقى تابعاً لأن DataStore يكتب تعديلاً واحداً في المرة.
+        // البحث عن الأغلفة يجري بالتوازي بدل سلسلة طويلة، والحفظ يبقى تابعاً
+        // لأن DataStore يكتب تعديلاً واحداً في المرة.
         local.asSequence()
-            .filter { it.url != null && it.thumbnail == null }
+            .filter { it.url != null && thumbnails.isExpired(it.thumbnail) }
             .take(MAX_THUMBNAIL_LOOKUPS)
             .map { it.id to it.url }
             .toList()
-            .chunked(UPLOAD_PARALLELISM)
+            .chunked(THUMBNAIL_LOOKUPS_PARALLEL)
             .forEach { group ->
                 val found = coroutineScope {
                     group.map { (id, url) ->
@@ -551,7 +554,11 @@ class SavedRepository(
                     }.awaitAll()
                 }
                 found.forEach { (id, thumb) ->
-                    if (thumb != null) updateThumbnail(id, thumb)
+                    if (thumb == null) return@forEach
+                    updateThumbnail(id, thumb)
+                    val item = byId[id] ?: return@forEach
+                    // نرفعه إلى Firebase أيضاً، وإلا أعادت المزامنة الرابط المنتهي.
+                    remote.upload(item.copy(thumbnail = thumb))
                 }
             }
     }

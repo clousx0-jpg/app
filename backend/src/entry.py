@@ -366,6 +366,19 @@ def _tiktok_video_id(link):
     return match.group(1) if match else None
 
 
+_TT_COVER_RE = re.compile(r"""https?://[^"'\s\\<>]+\.(?:jpe?g|webp)(?:\?[^"'\s\\<>]*)""")
+
+
+def _tiktok_cover_from_html(html):
+    """أول رابط صورة غلاف في صفحة تيك توك (بعد فكّ تهريب السلاش)."""
+    text = (html or "").replace("\\u002F", "/").replace("\\/", "/")
+    images = [_unescape_media(m.group(0)) for m in _TT_COVER_RE.finditer(text)]
+    for link in images:
+        if "cover" in link or "tplv" in link:
+            return link
+    return images[0] if images else None
+
+
 def _tiktok_media_urls(html, key):
     """روابط الفيديو من بيانات تشغيل الصفحة: `playAddr` نظيف و`downloadAddr` بعلامة."""
     found = []
@@ -693,6 +706,10 @@ async def _resolve_tiktok(link, deadline=None):
                 found = _tiktok_media_urls(mobile_html, "playAddr")
                 for media_url in found:
                     add(media_url, "mobile/playAddr")
+                if not info.get("thumbnail"):
+                    cover = _tiktok_cover_from_html(mobile_html)
+                    if cover:
+                        info = {**info, "thumbnail": cover}
                 if not found:
                     attempts.append(
                         "mobile -> %d bytes, no media url" % len(mobile_html)
@@ -1108,13 +1125,14 @@ class Default(WorkerEntrypoint):
                 {
                     "ok": True,
                     "service": "pigeon-reels",
-                    "version": 12,
+                    "version": 13,
                     "routes": [
                         "POST /reels",
                         "GET /reels/<id>",
                         "DELETE /reels/<id>",
                         "GET /download/<id>",
                         "GET /media/<id>",
+                        "GET /thumb/<id>",
                         "GET|POST /publish",
                         "GET /schedules",
                         "POST /schedules",
@@ -1132,6 +1150,11 @@ class Default(WorkerEntrypoint):
         # ملف عام يقرأه Meta وقت النشر: بلا X-Api-Key لأن Graph API لا يرسله.
         if parts[0] == "media" and len(parts) == 2 and method in ("GET", "HEAD"):
             return await self._media(parts[1], method)
+
+        # غلاف الريل المخزّن في R2: رابط ثابت لا تنتهي صلاحيته، تقرأه التطبيقات
+        # مباشرة بلا مفتاح (مثل رابط الصورة في أي شبكة).
+        if parts[0] == "thumb" and len(parts) == 2 and method in ("GET", "HEAD"):
+            return await self._thumb(parts[1], method)
 
         if not self._authorized(request):
             return _error("unauthorized", 401)
@@ -1375,8 +1398,35 @@ class Default(WorkerEntrypoint):
         headers["accept-ranges"] = "bytes"
         return Response(obj.body, headers=headers)
 
+    async def _thumb(self, reel_id, method="GET"):
+        reel_id = _safe_id(reel_id)
+        if not reel_id:
+            return _error("bad id", 404)
+
+        headers = {
+            "content-type": "image/jpeg",
+            "cache-control": "public, max-age=86400",
+            "access-control-allow-origin": "*",
+        }
+        if method == "HEAD":
+            obj = await self.env.FILES.head(self._thumb_key(reel_id))
+            if obj is None:
+                return _error("no thumbnail", 404)
+            size = getattr(obj, "size", None)
+            if size is not None:
+                headers["content-length"] = str(size)
+            return Response("", headers=headers)
+
+        obj = await self.env.FILES.get(self._thumb_key(reel_id))
+        if obj is None:
+            return _error("no thumbnail", 404)
+        return Response(obj.body, headers=headers)
+
     def _key(self, reel_id):
         return f"reels/{reel_id}.mp4"
+
+    def _thumb_key(self, reel_id):
+        return f"thumbs/{reel_id}.jpg"
 
     # ----------------------------------------------------------------------
     # cron: نشر الريلز التي حان موعدها من Cloudflare إلى إنستغرام
@@ -2896,6 +2946,37 @@ class Default(WorkerEntrypoint):
             await report("storing", 95)
             await self.env.FILES.put(self._key(reel_id), data)
 
+            # الغلاف: ننزّل الصورة ونحفظها في R2 مرة واحدة، فيصبح لها رابط ثابت
+            # `/thumb/<id>` لا تنتهي صلاحيته مثل روابط CDN الموقّعة.
+            thumb_url = None
+            thumb_source = _clean(thumbnail) or _clean(info.get("thumbnail"))
+            if thumb_source:
+                try:
+                    thumb_response = await _fetch(
+                        thumb_source,
+                        headers={
+                            "user-agent": BROWSER_UA,
+                            "accept": "image/*",
+                            "referrer-policy": "no-referrer",
+                        },
+                        redirect="follow",
+                    )
+                    if int(thumb_response.status) == 200:
+                        thumb_bytes = await _read_bytes(thumb_response)
+                        if 0 < len(thumb_bytes) <= 6_000_000:
+                            await self.env.FILES.put(self._thumb_key(reel_id), thumb_bytes)
+                            thumb_url = f"{origin}/thumb/{reel_id}"
+                except Exception:  # noqa: BLE001 - الغلاف تحسين، لا يُفشل الأرشفة
+                    thumb_url = None
+
+            if thumb_url:
+                try:
+                    await _firebase_patch(
+                        db, f"reels/{reel_id}.json", {"thumbnail": thumb_url}
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+
             download_url = f"{origin}/download/{reel_id}"
             await report(
                 "ready",
@@ -2904,7 +2985,7 @@ class Default(WorkerEntrypoint):
                 bytes=len(data),
                 source=source,
                 title=info.get("title") or None,
-                thumbnail=thumbnail or info.get("thumbnail") or None,
+                thumbnail=thumb_url or thumbnail or info.get("thumbnail") or None,
                 videoDurationMs=info.get("durationMs") or None,
                 durationMs=int(time.time() * 1000) - started,
             )
