@@ -10,13 +10,13 @@ import org.junit.Test
 class ScheduleSlotsTest {
 
     @Test
-    fun nextSlotLeavesTwoFullDaysThenPublishesAtSeven() {
+    fun nextSlotIsOneDayLaterAtSeven() {
         val last = ScheduleSlots.at(LocalDate.of(2026, 11, 23), 19, 0)
         val now = ScheduleSlots.at(LocalDate.of(2026, 11, 24), 10, 0)
 
         val next = ScheduleSlots.nextAfter(last, now)
 
-        assertEquals(ScheduleSlots.at(LocalDate.of(2026, 11, 26), 19, 0), next)
+        assertEquals(ScheduleSlots.at(LocalDate.of(2026, 11, 24), 19, 0), next)
         assertEquals(19, ScheduleSlots.timeOf(next).hour)
         assertEquals(0, ScheduleSlots.timeOf(next).minute)
     }
@@ -31,10 +31,7 @@ class ScheduleSlotsTest {
         assertTrue(next > now)
         assertEquals(19, ScheduleSlots.timeOf(next).hour)
         assertEquals(0, ScheduleSlots.timeOf(next).minute)
-        assertEquals(
-            0L,
-            (ScheduleSlots.dateOf(next).toEpochDay() - ScheduleSlots.dateOf(last).toEpochDay()) % 3,
-        )
+        assertEquals(ScheduleSlots.at(LocalDate.of(2026, 11, 25), 19, 0), next)
     }
 
     @Test
@@ -66,7 +63,7 @@ class ScheduleSlotsTest {
     }
 
     @Test
-    fun plannerSpacesScheduledItemsByThreeDays() {
+    fun plannerSpacesScheduledItemsByOneDay() {
         val now = ScheduleSlots.at(LocalDate.of(2026, 11, 24), 10, 0)
         val first = ScheduleSlots.at(LocalDate.of(2026, 11, 24), 19, 0)
         val items = listOf(link("ABC123"), localFile(), link("DEF456"))
@@ -76,7 +73,7 @@ class ScheduleSlotsTest {
         assertEquals(first, planned[0].schedule?.at)
         assertNull(planned[1].schedule)
         assertEquals(
-            ScheduleSlots.at(LocalDate.of(2026, 11, 27), 19, 0),
+            ScheduleSlots.at(LocalDate.of(2026, 11, 25), 19, 0),
             planned[2].schedule?.at,
         )
     }

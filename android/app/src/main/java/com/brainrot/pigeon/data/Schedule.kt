@@ -59,8 +59,8 @@ sealed interface SchedulePlan {
 }
 
 /**
- * قواعد الجدولة الثابتة: 19:00 بتوقيت الجزائر، ويومان كاملان بين كل ريلين
- * (أي النشر في اليوم الثالث بعد آخر ريل). الاختبارات في ScheduleSlotsTest.
+ * قواعد الجدولة الثابتة: 19:00 بتوقيت الجزائر، وريل واحد كل يوم
+ * (أي النشر في اليوم التالي لآخر ريل). الاختبارات في ScheduleSlotsTest.
  */
 object ScheduleSlots {
 
@@ -68,8 +68,8 @@ object ScheduleSlots {
     const val PUBLISH_HOUR = 19
     const val PUBLISH_MINUTE = 0
 
-    /** يومان كاملان فارغان بين الريلين، ثم يُنشر الثالث. */
-    const val DAYS_BETWEEN = 2
+    /** يوم واحد بين كل ريل وآخر: ريل كل يوم في نفس الساعة. */
+    const val DAYS_BETWEEN = 1
 
     const val STATE_SCHEDULED = "scheduled"
     const val STATE_CREATING = "creating"
@@ -106,15 +106,15 @@ object ScheduleSlots {
         Instant.ofEpochMilli(epochMillis).atZone(zone).toLocalTime()
 
     /**
-     * الموعد التالي بعد [lastAt]: نزيد يومين كاملين على تاريخ آخر ريل، ثم
-     * ننشر في اليوم الثالث الساعة 19:00 بتوقيت الجزائر. لو كان الموعد المحسوب
-     * في الماضي (التطبيق ما فتح من مدة) نتقدّم بخطوات كاملة حتى موعد مستقبلي.
+     * الموعد التالي بعد [lastAt]: اليوم التالي مباشرةً الساعة 19:00 بتوقيت
+     * الجزائر (ريل كل يوم). لو كان الموعد المحسوب في الماضي (التطبيق ما فتح
+     * من مدة) نتقدّم بخطوات يومية حتى موعد مستقبلي.
      */
     fun nextAfter(lastAt: Long, now: Long = System.currentTimeMillis()): Long {
-        var date = dateOf(lastAt).plusDays(DAYS_BETWEEN.toLong() + 1L)
+        var date = dateOf(lastAt).plusDays(DAYS_BETWEEN.toLong())
         var candidate = at(date, PUBLISH_HOUR, PUBLISH_MINUTE)
         while (candidate <= now) {
-            date = date.plusDays(DAYS_BETWEEN.toLong() + 1L)
+            date = date.plusDays(DAYS_BETWEEN.toLong())
             candidate = at(date, PUBLISH_HOUR, PUBLISH_MINUTE)
         }
         return candidate
