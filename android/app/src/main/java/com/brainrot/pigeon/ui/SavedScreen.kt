@@ -77,6 +77,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -137,6 +139,19 @@ private val ErrorTint = Color(0xFFDFDFDF)
 // تدرّج واحد مشترك: كل خانة كانت تبني فراشاتها الخاصة بها في كل تركيب.
 private val CellBrush = Brush.linearGradient(listOf(CellTop, CellBottom))
 
+// تعتيم الغلاف في تمريرة رسم واحدة: نفس مزيج الشفافية 0.55 والطبقة السوداء
+// 0.42 السابقة، لكن بلا مربع أسود يُرسم فوق كل خانة.
+private val CellImageFilter = ColorFilter.colorMatrix(
+    ColorMatrix(
+        floatArrayOf(
+            0.32f, 0f, 0f, 0f, 112f,
+            0f, 0.32f, 0f, 0f, 112f,
+            0f, 0f, 0.32f, 0f, 112f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+    ),
+)
+
 // نصف قطر الريل: 9:16 مثل تبويب الريلز في إنستغرام.
 private const val REEL_ASPECT = 9f / 16f
 private const val GRID_COLUMNS = 3
@@ -147,7 +162,7 @@ private const val THUMB_TARGET_PX = 360
 
 // مثل إنستغرام: نحمّل أغلفة الخانات التالية قبل وصول الإصبع إليها، فتظهر
 // الصورة فوراً أثناء السحب بدل أن تُفكّ في منتصف الإطار.
-private const val PREFETCH_CELLS = 6
+private const val PREFETCH_CELLS = 3
 
 // السحب التلقائي: إذا وصل الريل المحمول إلى هذا الشريط من الحافة تحرّكت
 // الشبكة تحته بسرعة تكبر كلما غاص في الشريط، فتصل يد المالك لأي خانة.
@@ -851,14 +866,13 @@ private fun ReelCell(
         ) {
             if (item.ingest == null) {
                 if (bitmap != null) {
-                    // الغلاف خلفية باهتة: نخفض شفافيته ثم نعتّمه حتى يبرز التاريخ في وسطه.
-                    // الشفافية الثابتة تُدمج في الرسم نفسه، فلا طبقة رسم إضافية لكل خانة.
-                    // وتلاشي الظهور — إن وُجد — يُقرأ داخل الرسم لا في التركيب.
+                    // الغلاف خلفية باهتة معتّمة بفلتر لون واحد: طبقة رسم واحدة
+                    // لكل خانة بدل صورة نصف شفافة وفوقها مربع أسود.
                     Image(
                         bitmap = bitmap,
                         contentDescription = reelLabel(item),
                         contentScale = ContentScale.Crop,
-                        alpha = 0.55f,
+                        colorFilter = CellImageFilter,
                         modifier = if (thumbAlpha != null) {
                             Modifier
                                 .fillMaxSize()
@@ -866,11 +880,6 @@ private fun ReelCell(
                         } else {
                             Modifier.fillMaxSize()
                         },
-                    )
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.42f)),
                     )
                 } else {
                     ReelGlyph(
@@ -910,11 +919,7 @@ private fun ReelCell(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (item.ingest == null) {
-            AnimatedVisibility(
-                visible = item.registered,
-                enter = fadeIn(tween(200)) + scaleIn(tween(220), initialScale = 0.6f),
-                exit = fadeOut(tween(120)) + scaleOut(tween(160), targetScale = 0.6f),
-            ) {
+            if (item.registered) {
                 Box(
                     modifier = Modifier
                         .size(19.dp)
@@ -970,8 +975,15 @@ private fun ReelCell(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (schedule != null && scheduledAt != null) {
+                    val dateText = remember(scheduledAt) {
+                        ScheduleSlots.formatDate(ScheduleSlots.dateOf(scheduledAt))
+                    }
+                    val timeText = remember(scheduledAt) {
+                        val time = ScheduleSlots.timeOf(scheduledAt)
+                        ScheduleSlots.formatTime(time.hour, time.minute)
+                    }
                     Text(
-                        text = ScheduleSlots.formatDate(ScheduleSlots.dateOf(scheduledAt)),
+                        text = dateText,
                         color = Color.White,
                         fontSize = 10.sp,
                         lineHeight = 13.sp,
@@ -980,10 +992,7 @@ private fun ReelCell(
                         maxLines = 2,
                     )
                     Text(
-                        text = ScheduleSlots.formatTime(
-                            ScheduleSlots.timeOf(scheduledAt).hour,
-                            ScheduleSlots.timeOf(scheduledAt).minute,
-                        ),
+                        text = timeText,
                         color = Color.White.copy(alpha = 0.85f),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
@@ -1016,11 +1025,7 @@ private fun ReelCell(
         }
 
         // نزيل التحميل من الخادم إلى الجهاز: النسبة فوق البطاقة.
-        AnimatedVisibility(
-            visible = item.ingest == null && busy,
-            enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(150)),
-        ) {
+        if (item.ingest == null && busy) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1083,11 +1088,32 @@ private fun ScheduleStateLine(
     scheduledAt: Long,
     clock: StateFlow<Long>,
 ) {
-    // الخانات المنشورة هي الأكثر في الشبكة ونصّها لا يعتمد على اللحظة الحالية
-    // إطلاقاً (لا عدّاد ولا تنطيف معلّق). جمع الساعة في كل خانة يعني جمعاً
-    // يعمل كل ثانية ويوقظ الواجهة بلا سبب، فنتركه للخانات التي تحتاجه فقط.
+    // الخانات المنشورة لا تحتاج الساعة إطلاقاً. للبقية نسحب الساعة بخطوة
+    // مناسبة لنصّها: ثانية واحدة فقط حين يقترب الموعد، وإلا كل نصف دقيقة.
+    // هكذا لا تُعاد تركيب الخانات المعروضة كل ثانية أثناء التمرير.
     val needsClock = schedule.state != ScheduleSlots.STATE_PUBLISHED
-    val now = if (needsClock) clock.collectAsStateWithLifecycle().value else 0L
+    val now by produceState(
+        initialValue = if (needsClock) clock.value else 0L,
+        schedule.state,
+        schedule.at,
+        clock,
+    ) {
+        if (!needsClock) return@produceState
+        while (true) {
+            val t = clock.value
+            value = t
+            val remaining = schedule.at - t
+            val live = schedule.state != ScheduleSlots.STATE_SCHEDULED
+            delay(
+                when {
+                    live -> 2_000L
+                    remaining in 1..3_600_000L -> 1_000L
+                    remaining > 3_600_000L -> 30_000L
+                    else -> 5_000L
+                },
+            )
+        }
+    }
     val stageText = schedule.liveStageText(now)
     val cleanupText = schedule.cleanupStatusText(now)
     val detail = buildList {

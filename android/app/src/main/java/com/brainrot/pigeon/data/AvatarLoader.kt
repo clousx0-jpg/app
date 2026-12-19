@@ -63,7 +63,7 @@ class AvatarLoader(
     // حدّ لعدد الصور التي تُفكّ في اللحظة نفسها. أثناء التمرير تدخل الخانات
     // الشاشة متتابعة، وبلا حدّ تُفكّ عشرات الصور معاً فتتنافس على المعالج
     // وتُسقط الإطارات؛ ثلاث صور تكفي لملء الشاشة بأسرع من العين.
-    private val decodeSlots = Semaphore(3)
+    private val decodeSlots = Semaphore(2)
 
     fun cacheKey(url: String): String =
         runCatching { Uri.parse(url).path }.getOrNull() ?: url
