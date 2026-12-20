@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -79,7 +81,7 @@ class SavedRepository(
 
     val items: Flow<List<SavedItem>> = context.savedStore.data.map { prefs ->
         decode(prefs[SAVED_ITEMS_KEY])
-    }
+    }.flowOn(Dispatchers.Default)
 
     /**
      * يحفظ مجموعة مشاركات مرة واحدة (نص + ملفات) بنفس ترتيب وصولها.

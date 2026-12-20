@@ -11,6 +11,7 @@ import com.brainrot.pigeon.data.SavedRepository
 import com.brainrot.pigeon.data.ScheduleSlots
 import com.brainrot.pigeon.data.ServerSchedule
 import com.brainrot.pigeon.data.mergeSchedules
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -132,6 +134,8 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
         }
             // كل خمس ثوانٍ تصل لقطة جديدة؛ لا نعيد رسم الشبكة إن لم يتغيّر شيء.
             .distinctUntilChanged()
+            // الدمج والنسخ والترتيب خارج الخيط الرئيسي فلا يتقطّع السحب عند كل لقطة.
+            .flowOn(Dispatchers.Default)
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5_000),

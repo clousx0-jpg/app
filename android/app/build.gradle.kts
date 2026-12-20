@@ -101,15 +101,17 @@ android {
             signingConfig = signingConfigs.getByName("shared")
         }
         release {
+            // نسخة release محسّنة (R8 + تصغير الموارد) هي التي تُنشر الآن.
+            // تحتفظ بمعرّف الحزمة نفسه الذي اعتاد المالك تثبيته (.debug) وبالمفتاح
+            // المشترك، فيُثبّت التحديث فوق النسخة المثبتة دون حذف ولا فقدان بيانات.
+            applicationIdSuffix = ".debug"
+            signingConfig = signingConfigs.getByName("shared")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            if (hasReleaseKeystore) {
-                signingConfig = signingConfigs.getByName("release")
-            }
         }
     }
 

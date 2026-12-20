@@ -42,16 +42,16 @@ jobs:
         run: gradle --no-daemon testDebugUnitTest
 
       - name: 5. Build the APK
-        run: gradle --no-daemon -PbuildNumber=${{ github.run_number }} assembleDebug
+        run: gradle --no-daemon -PbuildNumber=${{ github.run_number }} assembleRelease
 
       - name: 6. Show the APK
-        run: ls -lh app/build/outputs/apk/debug/
+        run: ls -lh app/build/outputs/apk/release/
 
       - name: 7. Upload the APK (Actions artifact)
         uses: actions/upload-artifact@v4
         with:
           name: brainrot-pigeon-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -63,6 +63,6 @@ jobs:
           name: Latest APK
           body: >
             أحدث نسخة مبنية من ${{ github.sha }}.
-            حمّل app-debug.apk من قسم Assets وثبّتها على هاتف Android 8.0+.
-          files: android/app/build/outputs/apk/debug/app-debug.apk
+            حمّل app-release.apk من قسم Assets وثبّتها على هاتف Android 8.0+.
+          files: android/app/build/outputs/apk/release/app-release.apk
           make_latest: true

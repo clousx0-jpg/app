@@ -221,20 +221,28 @@ fun ReelsRoute(container: AppContainer) {
     // الخانات القابلة للسحب: المجدولة وليست في طريق النشر الآن.
     val reorderableRange = remember(shown) { shown.reorderableRange() }
 
-    // الخانات الظاهرة على الشاشة وحدها تحتفظ بأغلفتها في الذاكرة: تحميل
-    // الخانات يستمر ما دامت في الشاشة فقط، وعند خروجها يُلغى تحميلها ويُحذف
-    // غلافها من الذاكرة فوراً. الملف المحفوظ على القرص لا يُمس، فإذا عادت
-    // الخانة تُقرأ من القرص بسرعة.
+    // الخانات الظاهرة على الشاشة وحدها تُحمَّل: عند خروج الخانة يُلغى تحميلها.
+    // في الذاكرة نُبقي صفاً واحداً فوق الشاشة وتحتها حتى لا يُعاد فكّ الغلاف عند
+    // رجوع قصير، وما أبعد من ذلك يُحذف فوراً. الملف المحفوظ على القرص لا يُمس.
     val latestShown = rememberUpdatedState(shown)
     LaunchedEffect(gridState) {
         snapshotFlow {
-            val list = latestShown.value
-            gridState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
-                list.getOrNull(info.index)?.thumbnail
-            }
+            val info = gridState.layoutInfo.visibleItemsInfo
+            (info.firstOrNull()?.index ?: 0) to (info.lastOrNull()?.index ?: -1)
         }
             .distinctUntilChanged()
-            .collect { urls -> images.retainOnly(urls.toSet(), THUMB_TARGET_PX) }
+            .collect { (first, last) ->
+                if (last < 0) return@collect
+                val list = latestShown.value
+                val from = maxOf(0, first - GRID_COLUMNS)
+                val to = minOf(list.lastIndex, last + GRID_COLUMNS)
+                val keep = HashSet<String>(maxOf(0, to - from + 1))
+                for (index in from..to) {
+                    val url = list.getOrNull(index)?.thumbnail
+                    if (!url.isNullOrBlank()) keep.add(url)
+                }
+                images.retainOnly(keep, THUMB_TARGET_PX)
+            }
     }
 
     // حارس الدرج: آخر لحظة خلت فيها الشبكة من التمرير. نقرة الإعدادات
