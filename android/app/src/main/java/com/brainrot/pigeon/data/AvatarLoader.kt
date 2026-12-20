@@ -11,15 +11,19 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 
 /**
  * تحميل صورة البروفايل وأغلفة الشبكة بدون مكتبات صور إضافية.
@@ -81,6 +85,21 @@ class AvatarLoader(
     }
 
     /**
+     * يُبقي في كاش الذاكرة أغلفة الخانات الظاهرة على الشاشة فقط، ويُسقط ما عداها
+     * فور خروجها من الشاشة. الملف المحفوظ على القرص لا يُمس، فالخانة التي تعود
+     * تُقرأ من القرص بسرعة. الهدف أن تبقى الذاكرة بحجم ما يُرى فقط.
+     */
+    fun retainOnly(urls: Set<String>, targetSize: Int = 0) {
+        val keep = HashSet<String>(urls.size)
+        for (url in urls) {
+            if (url.isNotBlank()) keep.add(keyOf(url, targetSize))
+        }
+        for (key in cache.snapshot().keys) {
+            if (key !in keep) cache.remove(key)
+        }
+    }
+
+    /**
      * [targetSize] هو أكبر بعد مطلوب بالبكسل؛ تُفكّ الصورة بحجم مصغّر يناسبه
      * (مثل خانات الشبكة) حتى ما نحمّل صورة كبيرة ونصغّرها كل مرة — أخف على
      * الذاكرة وأسلس عند السحب. القيمة 0 تعني الحجم الكامل.
@@ -113,29 +132,6 @@ class AvatarLoader(
         }
     }
 
-    /**
-     * تغذية الكاش من القرص قبل وصول الإصبع إلى الخانة: لا تلمس الشبكة أبداً،
-     * ولو لم يكن للمفتاح ملف محفوظ تُترك الخانة لتحميلها العادي.
-     * تُستدعى عند تغيّر قائمة الريلز، فتكون أغلفة الجلسة السابقة في الذاكرة
-     * قبل أن يبدأ التمرير — وهذا ما يجعل أول فتح للتطبيق كأنه بلا تحميل.
-     */
-    suspend fun warm(urls: List<String>, targetSize: Int = 0) {
-        if (urls.isEmpty() || diskDir == null) return
-        withContext(Dispatchers.IO) {
-            for (url in urls) {
-                // أُلغيت المهمة (تغيّرت القائمة أو غادر المالك الشاشة): نتوقف
-                // فوراً بدل إكمال مئات القراءات التي لم يعد أحد ينتظرها.
-                if (!isActive) return@withContext
-                if (url.isBlank()) continue
-                val key = keyOf(url, targetSize)
-                if (cache.get(key) != null) continue
-                val bytes = readDisk(key) ?: continue
-                val decoded = decodeSlots.withPermit { decode(bytes, targetSize) } ?: continue
-                cache.put(key, decoded.asImageBitmap())
-            }
-        }
-    }
-
     /** القرص أولاً، ثم الشبكة: الصورة المحفوظة لا تُطلب مرتين على الإطلاق. */
     private suspend fun download(url: String, key: String, targetSize: Int): ImageBitmap? {
         readDisk(key)?.let { bytes ->
@@ -151,21 +147,46 @@ class AvatarLoader(
         return fetch(url, key, targetSize)
     }
 
-    private suspend fun fetch(url: String, key: String, targetSize: Int): ImageBitmap? = runCatching {
-        val request = Request.Builder()
-            .url(url)
-            .header("Referrer-Policy", "no-referrer")
-            .build()
-
-        val bytes = client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            response.body?.bytes() ?: throw IOException("empty body")
-        }
-        val bitmap = decodeSlots.withPermit { decode(bytes, targetSize) }
-            ?: throw IOException("decode failed")
+    private suspend fun fetch(url: String, key: String, targetSize: Int): ImageBitmap? {
+        // التنزيل قابل للإلغاء: لو خرجت الخانة من الشاشة أثناء التنزيل يُلغى
+        // طلب الشبكة فوراً بدل أن يكمل في الخلفية بلا فائدة.
+        val bytes = downloadBytes(url) ?: return null
+        val bitmap = decodeSlots.withPermit { decode(bytes, targetSize) } ?: return null
         writeDisk(key, bytes)
-        (bitmap as Bitmap).asImageBitmap().also { cache.put(key, it) }
-    }.getOrNull()
+        val image = bitmap.asImageBitmap()
+        cache.put(key, image)
+        return image
+    }
+
+    /** تنزيل بايتات الصورة عبر OkHttp مع إلغاء حقيقي للطلب عند إلغاء المهمة. */
+    private suspend fun downloadBytes(url: String): ByteArray? =
+        suspendCancellableCoroutine { continuation ->
+            val request = Request.Builder()
+                .url(url)
+                .header("Referrer-Policy", "no-referrer")
+                .build()
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation {
+                runCatching { call.cancel() }
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, error: IOException) {
+                    if (continuation.isActive) continuation.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val bytes = try {
+                        response.use { result ->
+                            if (!result.isSuccessful) throw IOException("HTTP ${result.code}")
+                            result.body?.bytes() ?: throw IOException("empty body")
+                        }
+                    } catch (error: Throwable) {
+                        null
+                    }
+                    if (continuation.isActive) continuation.resume(bytes)
+                }
+            })
+        }
 
     private fun decode(bytes: ByteArray, targetSize: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

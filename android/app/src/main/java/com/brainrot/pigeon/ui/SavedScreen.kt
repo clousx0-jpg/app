@@ -125,7 +125,6 @@ import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
 import kotlin.math.floor
 import kotlin.math.roundToInt
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -160,10 +159,6 @@ private const val GRID_COLUMNS = 3
 // أكبر بعد مطلوب لغلاف الخانة بالبكسل: تُفكّ الصورة على مقاسها تقريباً
 // بدل فكّ صورة إنستغرام الكاملة ثم تصغيرها على الشاشة.
 private const val THUMB_TARGET_PX = 360
-
-// مثل إنستغرام: نحمّل أغلفة الخانات التالية قبل وصول الإصبع إليها، فتظهر
-// الصورة فوراً أثناء السحب بدل أن تُفكّ في منتصف الإطار.
-private const val PREFETCH_CELLS = 3
 
 // السحب التلقائي: إذا وصل الريل المحمول إلى هذا الشريط من الحافة تحرّكت
 // الشبكة تحته بسرعة تكبر كلما غاص في الشريط، فتصل يد المالك لأي خانة.
@@ -226,59 +221,20 @@ fun ReelsRoute(container: AppContainer) {
     // الخانات القابلة للسحب: المجدولة وليست في طريق النشر الآن.
     val reorderableRange = remember(shown) { shown.reorderableRange() }
 
-    // الإقلاع البارد: نُعيد أغلفة الجلسة السابقة من كاش القرص إلى الذاكرة قبل
-    // أن يبدأ التمرير، فتُرسم الشبكة من الكاش بلا تنزيل ولا خانة رمادية.
-    // المفتاح هو ترتيب الخادم لا [shown]: الأخير يتغيّر كل إطار أثناء السحب
-    // فيُقطع الأثر ويعاد من أوله بلا فائدة.
-    val thumbUrls = remember(items) { items.mapNotNull { it.thumbnail } }
-    LaunchedEffect(thumbUrls) {
-        images.warm(thumbUrls, THUMB_TARGET_PX)
-    }
-
-    // جلب مسبق مثل إنستغرام: طابور دائم بعاملَين يعملان في الخلفية.
-    // التمرير لا يقطع التحميل الجاري، فتُرسم الصفوف القريبة من الذاكرة لحظة
-    // وصولها، ونجلب ما تحت الشاشة وما فوقها معاً لأن الإصبع يتحرك بالاتجاهين.
+    // الخانات الظاهرة على الشاشة وحدها تحتفظ بأغلفتها في الذاكرة: تحميل
+    // الخانات يستمر ما دامت في الشاشة فقط، وعند خروجها يُلغى تحميلها ويُحذف
+    // غلافها من الذاكرة فوراً. الملف المحفوظ على القرص لا يُمس، فإذا عادت
+    // الخانة تُقرأ من القرص بسرعة.
     val latestShown = rememberUpdatedState(shown)
-    val prefetchQueue = remember { Channel<String>(Channel.UNLIMITED) }
-    val queued = remember { HashSet<String>() }
-    LaunchedEffect(prefetchQueue) {
-        repeat(2) {
-            launch {
-                for (url in prefetchQueue) {
-                    images.load(url, targetSize = THUMB_TARGET_PX)
-                    queued.remove(url)
-                }
-            }
-        }
-    }
     LaunchedEffect(gridState) {
         snapshotFlow {
-            val visible = gridState.layoutInfo.visibleItemsInfo
-            (visible.firstOrNull()?.index ?: 0) to (visible.lastOrNull()?.index ?: -1)
+            val list = latestShown.value
+            gridState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                list.getOrNull(info.index)?.thumbnail
+            }
         }
             .distinctUntilChanged()
-            .collect { (first, last) ->
-                if (last < 0) return@collect
-                val list = latestShown.value
-                val end = minOf(list.lastIndex, last + PREFETCH_CELLS)
-                for (index in (last + 1)..end) {
-                    val url = list.getOrNull(index)?.thumbnail
-                    if (url != null && images.peek(url, THUMB_TARGET_PX) == null &&
-                        queued.add(url)
-                    ) {
-                        prefetchQueue.trySend(url)
-                    }
-                }
-                val start = maxOf(0, first - PREFETCH_CELLS)
-                for (index in start until first) {
-                    val url = list.getOrNull(index)?.thumbnail
-                    if (url != null && images.peek(url, THUMB_TARGET_PX) == null &&
-                        queued.add(url)
-                    ) {
-                        prefetchQueue.trySend(url)
-                    }
-                }
-            }
+            .collect { urls -> images.retainOnly(urls.toSet(), THUMB_TARGET_PX) }
     }
 
     // حارس الدرج: آخر لحظة خلت فيها الشبكة من التمرير. نقرة الإعدادات
