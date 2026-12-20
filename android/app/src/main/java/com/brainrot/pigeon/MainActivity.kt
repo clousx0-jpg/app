@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import com.brainrot.pigeon.ui.AppTab
 import com.brainrot.pigeon.ui.PigeonRoot
+import com.brainrot.pigeon.ui.SplashOverlay
 import com.brainrot.pigeon.ui.theme.PigeonTheme
 import kotlinx.coroutines.launch
 
