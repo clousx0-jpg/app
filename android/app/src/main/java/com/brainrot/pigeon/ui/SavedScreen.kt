@@ -139,14 +139,15 @@ private val ErrorTint = Color(0xFFDFDFDF)
 // تدرّج واحد مشترك: كل خانة كانت تبني فراشاتها الخاصة بها في كل تركيب.
 private val CellBrush = Brush.linearGradient(listOf(CellTop, CellBottom))
 
-// تعتيم الغلاف في تمريرة رسم واحدة: نفس مزيج الشفافية 0.55 والطبقة السوداء
-// 0.42 السابقة، لكن بلا مربع أسود يُرسم فوق كل خانة.
+// تعتيم الغلاف في تمريرة رسم واحدة يميل إلى خلفية الثيم الداكن بدل الأبيض:
+// نضرب اللون في 0.55 ثم نضيف لون الخلفية الداكنة (0x10) مضروباً في 0.45،
+// فلا تظهر طبقة بيضاء شفافة فوق الصورة.
 private val CellImageFilter = ColorFilter.colorMatrix(
     ColorMatrix(
         floatArrayOf(
-            0.32f, 0f, 0f, 0f, 112f,
-            0f, 0.32f, 0f, 0f, 112f,
-            0f, 0f, 0.32f, 0f, 112f,
+            0.55f, 0f, 0f, 0f, 7f,
+            0f, 0.55f, 0f, 0f, 7f,
+            0f, 0f, 0.55f, 0f, 7f,
             0f, 0f, 0f, 1f, 0f,
         ),
     ),
