@@ -33,7 +33,9 @@ android {
         applicationId = "com.brainrot.pigeon"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
+        // versionCode يرتفع مع كل بناء على GitHub (رقم التشغيل) حتى يُقبل التحديث
+        // فوق النسخة المثبتة.
+        versionCode = 1000 + (providers.gradleProperty("buildNumber").orNull?.toIntOrNull() ?: 0)
         versionName = "1.9.0"
 
         buildConfigField(
@@ -74,6 +76,14 @@ android {
     }
 
     signingConfigs {
+        // مفتاح ثابت داخل المستودع: كل النسخ (debug و release) موقّعة به،
+        // فيقبل أندرويد تثبيت النسخة الجديدة فوق القديمة دون حذف التطبيق.
+        create("shared") {
+            storeFile = rootProject.file("signing/schep.p12")
+            storePassword = "schep2026"
+            keyAlias = "schep"
+            keyPassword = "schep2026"
+        }
         if (hasReleaseKeystore) {
             create("release") {
                 storeFile = file(keystoreProperties.getProperty("storeFile"))
@@ -88,6 +98,7 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            signingConfig = signingConfigs.getByName("shared")
         }
         release {
             isMinifyEnabled = true

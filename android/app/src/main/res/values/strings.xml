@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">brainrot.pigeon</string>
-    <string name="share_receiver_label">Save to brainrot.pigeon</string>
+    <string name="app_name">schep</string>
+    <string name="share_receiver_label">Save to schep</string>
 
     <string name="share_dialog_title">Reel added</string>
     <string name="share_dialog_many">Added %1$d reels</string>
@@ -24,7 +24,7 @@
     <string name="schedule_publish_at">Publishes %1$s</string>
     <string name="schedule_past">Pick a future date and time</string>
     <string name="schedule_auto_title">Automatic slot</string>
-    <string name="schedule_auto_body">Every new reel is published two full days after the previous one, at 19:00 Algiers time.</string>
+    <string name="schedule_auto_body">Every new reel is published one day after the previous one, at 19:00 Algiers time.</string>
     <string name="schedule_change">Change date &amp; time</string>
     <string name="schedule_auto_keep">Default slot · %1$s</string>
     <string name="schedule_auto_hint">Automatic by default — you can change it.</string>
@@ -34,7 +34,7 @@
     <string name="schedule_published">Published</string>
 
     <string name="reels_empty_title">No reels scheduled yet</string>
-    <string name="reels_empty_body">Open Instagram or TikTok, tap Share on any reel or video, and pick brainrot.pigeon — it lands here instantly.</string>
+    <string name="reels_empty_body">Open Instagram or TikTok, tap Share on any reel or video, and pick schep — it lands here instantly.</string>
     <string name="reels_registered">Registered in the app</string>
     <string name="reel_download">Download</string>
     <string name="reel_delete">Delete</string>

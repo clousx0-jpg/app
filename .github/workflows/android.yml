@@ -42,7 +42,7 @@ jobs:
         run: gradle --no-daemon testDebugUnitTest
 
       - name: 5. Build the APK
-        run: gradle --no-daemon assembleDebug
+        run: gradle --no-daemon -PbuildNumber=${{ github.run_number }} assembleDebug
 
       - name: 6. Show the APK
         run: ls -lh app/build/outputs/apk/debug/
