@@ -267,7 +267,14 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
      */
     fun reorder(orderedIds: List<String>) {
         val current = items.value.associateBy { it.id }
-        val ids = orderedIds.filter { id -> current[id]?.canReorder() == true }
+        val knownSchedules = serverSchedules.value
+        val ids = orderedIds.filter { id ->
+            val item = current[id] ?: return@filter false
+            if (!item.canReorder()) return@filter false
+            // إذا وصلت لقطة الخادم، لا ندخل ريلاً غير موجود في جدول المواعيد
+            // على الخادم (قد يكون موعده محلياً فقط)، لأن الخادم سيرفض الطلب.
+            knownSchedules.isEmpty() || knownSchedules[id]?.at?.let { it > 0L } == true
+        }
         if (ids.size < 2) return
 
         val times = ids.mapNotNull { id -> current[id]?.schedule?.at?.takeIf { it > 0L } }.sorted()

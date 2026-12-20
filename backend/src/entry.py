@@ -1867,11 +1867,14 @@ class Default(WorkerEntrypoint):
 
         # كل ريل مشمول بالسحب: يجب أن يكون مجدولاً وليس في طريقه إلى النشر.
         entries = {}
+        kept_ids = []
         times = []
         for clean_id in ids:
             entry = schedules.get(clean_id)
             if not isinstance(entry, dict):
-                return _error("this reel is not scheduled on the server", 404)
+                # ريل موجود محلياً فقط ولا سجل له في جدول الخادم: نتجاهله بدل
+                # إفشال الطلب كله، فيبقى ترتيب الريلز المجدولة فعلاً يعمل.
+                continue
             state = _stage_of(entry)
             if state in (
                 STAGE_PUBLISHING,
@@ -1888,7 +1891,19 @@ class Default(WorkerEntrypoint):
             if at <= now + 30_000:
                 return _error("a reel is about to publish: reorder it after", 409)
             entries[clean_id] = entry
+            kept_ids.append(clean_id)
             times.append(at)
+
+        if len(kept_ids) < 2:
+            # لا يوجد ريلان مجدولان على الخادم ضمن الطلب: لا تغيير.
+            return _json(
+                {
+                    "ok": True,
+                    "serverTime": now,
+                    "moved": 0,
+                    "times": {},
+                }
+            )
 
         times.sort()
 
@@ -1914,7 +1929,7 @@ class Default(WorkerEntrypoint):
 
         payload = {}
         result = {}
-        for index, clean_id in enumerate(ids):
+        for index, clean_id in enumerate(kept_ids):
             entry = entries[clean_id]
             payload[clean_id] = {
                 "at": times[index],
@@ -1935,7 +1950,7 @@ class Default(WorkerEntrypoint):
 
         moved = sum(
             1
-            for index, clean_id in enumerate(ids)
+            for index, clean_id in enumerate(kept_ids)
             if times[index] != _int_of(entries[clean_id], "at")
         )
         return _json(
