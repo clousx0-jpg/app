@@ -1,6 +1,7 @@
 package com.brainrot.pigeon
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -38,8 +39,9 @@ class MainActivity : ComponentActivity() {
                         container = container,
                         requestedTab = requestedTab,
                     )
-                    // شاشة البداية تغطي الواجهة أول ما يفتح التطبيق ثم تختفي بتلاشي.
-                    if (showSplash) {
+                    // على Android 12+ شاشة النظام نفسها تعرض الشعار والنص وتختفي،
+                    // فلا نضيف فوقها إلا على الإصدارات الأقدم.
+                    if (showSplash && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                         SplashOverlay(onFinished = { showSplash = false })
                     }
                 }

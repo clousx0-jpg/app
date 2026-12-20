@@ -5,9 +5,11 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
-        <!-- شاشة نظام Android 12+ تبقى خلفية داكنة بلا شعار، حتى لا تظهر شاشتان. -->
+        <!-- شاشة البداية على Android 12+ هي شاشة النظام نفسها: الخلفية الداكنة والشعار
+             في المنتصف و"from DevGBX9" في الأسفل، فلا تظهر شاشة فارغة قبلها. -->
         <item name="android:windowSplashScreenBackground">@color/background</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_blank</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="android:windowSplashScreenBrandingImage">@drawable/splash_branding</item>
     </style>
 
     <style name="Theme.Pigeon.Transparent" parent="android:Theme.Translucent.NoTitleBar">
