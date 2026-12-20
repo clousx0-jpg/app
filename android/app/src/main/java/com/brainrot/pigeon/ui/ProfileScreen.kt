@@ -2,7 +2,6 @@ package com.brainrot.pigeon.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,12 +18,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -85,24 +80,9 @@ fun ProfileRoute(
                 .widthIn(max = 430.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // أول ظهور للكرت: يتلاشى ويدخل من الأسفل قليلاً بدل القفزة.
-            var appeared by remember { mutableStateOf(false) }
-            LaunchedEffect(Unit) { appeared = true }
-            val appear by animateFloatAsState(
-                targetValue = if (appeared) 1f else 0f,
-                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
-                label = "profile-appear",
-            )
-
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer(
-                        alpha = appear,
-                        scaleX = 0.97f + 0.03f * appear,
-                        scaleY = 0.97f + 0.03f * appear,
-                    ),
-            ) {
+            // الكرت يظهر من أول إطار بلا تلاشٍ من الصفر: شاشة البداية تُغلق
+            // عند أول إطار، فلو بدأ الكرت شفافاً تظهر شاشة فارغة قبل المحتوى.
+            Box(Modifier.fillMaxWidth()) {
                 ProfileCard(
                     profile = profile,
                     avatar = avatar,
