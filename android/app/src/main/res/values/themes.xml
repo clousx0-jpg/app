@@ -5,6 +5,9 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
+        <!-- شاشة نظام Android 12+ تبقى خلفية داكنة بلا شعار، حتى لا تظهر شاشتان. -->
+        <item name="android:windowSplashScreenBackground">@color/background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_blank</item>
     </style>
 
     <style name="Theme.Pigeon.Transparent" parent="android:Theme.Translucent.NoTitleBar">
