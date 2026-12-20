@@ -23,6 +23,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -86,6 +88,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -97,6 +103,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -151,6 +158,60 @@ private val CellImageFilter = ColorFilter.colorMatrix(
         ),
     ),
 )
+
+// فتح صفحة الحساب بالسحب للأسفل من الشبكة يتطلب سحباً واضحاً يبدأ والشبكة
+// في أولها. السحب الخفيف عند أول القائمة وزخم التمرير لا يفتحان الصفحة.
+private const val PROFILE_PULL_GUARD_DP = 72f
+
+/**
+ * حارس تمرير الشبكة: يمنع تمرير الصفحة للأب (صفحة الحساب فوق الشبكة) من أن
+ * يفتحها بالغلط أثناء تصفح الريلز.
+ *
+ * - السحب يفتح الصفحة فقط إذا بدأت اللمسة والشبكة في أولها.
+ * - السحب للأسفل يُستهلك أولاً حتى مسافة [thresholdPx]، فلا تتحرك الصفحة
+ *   مع أي لمسة خفيفة عند حافة القائمة.
+ * - ما بعد العتبة يمرّ إلى الصفحة كالمعتاد، فيبقى السحب المتعمّد يعمل.
+ * - زخم التمرير (fling) المتبقي عند الوصول إلى أول القائمة يُستهلك هنا،
+ *   فلا تنقلب الصفحة بسبب سرعة التمرير.
+ */
+private class GridPullGuard(
+    private val gridState: LazyGridState,
+    private val thresholdPx: Float,
+) : NestedScrollConnection {
+    private var armed = false
+    private var pulled = 0f
+
+    /** بداية لمسة جديدة: نتحقق هل الشبكة في أولها تماماً. */
+    fun onTouchStart() {
+        armed = gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0
+        pulled = 0f
+    }
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        // السحب للأعلى (تصفح لأسفل) لا يخصّ فتح صفحة الحساب.
+        if (source == NestedScrollSource.UserInput && available.y < 0f) pulled = 0f
+        return Offset.Zero
+    }
+
+    override fun onPostScroll(
+        consumed: Offset,
+        available: Offset,
+        source: NestedScrollSource,
+    ): Offset {
+        if (source != NestedScrollSource.UserInput) return Offset.Zero
+        if (available.y <= 0f) return Offset.Zero
+        // متبقٍّ للأسفل: الشبكة في أولها ولا تستطيع استهلاكه.
+        if (!armed) return Offset(0f, available.y)
+        pulled += available.y
+        if (pulled <= thresholdPx) return Offset(0f, available.y)
+        val overflow = pulled - thresholdPx
+        pulled = thresholdPx
+        return Offset(0f, available.y - overflow)
+    }
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+        available
+}
 
 // نصف قطر الريل: 9:16 مثل تبويب الريلز في إنستغرام.
 private const val REEL_ASPECT = 9f / 16f
@@ -338,6 +399,11 @@ fun ReelsRoute(container: AppContainer) {
         viewModel.dismissScheduleError()
     }
 
+    val pullGuardThreshold = with(LocalDensity.current) { PROFILE_PULL_GUARD_DP.dp.toPx() }
+    val pullGuard = remember(gridState, pullGuardThreshold) {
+        GridPullGuard(gridState, pullGuardThreshold)
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -350,7 +416,18 @@ fun ReelsRoute(container: AppContainer) {
         Box(
             Modifier
                 .weight(1f)
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                // نراقب بداية اللمسة فقط: لا نستهلك أي حدث لمس آخر.
+                .pointerInput(pullGuard) {
+                    awaitEachGesture {
+                        awaitFirstDown(
+                            requireUnconsumed = false,
+                            pass = PointerEventPass.Initial,
+                        )
+                        pullGuard.onTouchStart()
+                    }
+                }
+                .nestedScroll(pullGuard),
         ) {
         Crossfade(
             targetState = items.isEmpty(),
