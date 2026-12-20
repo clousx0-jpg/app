@@ -16,7 +16,7 @@ brainrot.pigeon — تطبيق أندرويد أصلي
 - البناء على GitHub Actions: يُبنى عند كل push إلى main، والـAPK يُنشر في
   Release باسم latest.
 - تحميل مباشر دائم:
-  https://github.com/DevGBX9/Android-app/releases/download/latest/app-debug.apk
+  https://github.com/clousx0-jpg/app/releases/download/latest/app-release.apk
 - المستودع: https://github.com/DevGBX9/Android-app (فرع main)
 - حجم الـAPK الحالي: 11,743,718 بايت.
 
@@ -199,7 +199,7 @@ android/app/src/main/java/com/brainrot/pigeon/
 docs/
   ANDROID.md                 التوثيق الكامل (بنية، بناء، مشاركة، Firebase)
   tools/check_android.py     الفحص الساكن الوحيد المسموح محلياً
-.github/workflows/android.yml  ينفّذ testDebugUnitTest + assembleDebug + نشر latest
+.github/workflows/android.yml  ينفّذ testReleaseUnitTest + assembleRelease + نشر latest (release فقط)
 
 ملاحظة: لا يوجد في المستودع موقع ولا functions/ ولا worker/ — التطبيق فقط.
 
@@ -225,7 +225,7 @@ docs/
     python docs/tools/check_android.py     (لازم يطبع STATIC CHECKS PASSED)
 - تحميل الـAPK (تحت 30 ميجا، مسموح):
     curl -fsSL -C - -o "$TEMP/pigeon.apk" \
-      https://github.com/DevGBX9/Android-app/releases/download/latest/app-debug.apk
+      https://github.com/clousx0-jpg/app/releases/download/latest/app-release.apk
 - متابعة البناء:
     curl -s -H "Authorization: Bearer $TOKEN" \
       "https://api.github.com/repos/DevGBX9/Android-app/actions/runs?branch=main&per_page=1"

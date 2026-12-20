@@ -39,7 +39,8 @@ jobs:
           gradle-version: '8.13'
 
       - name: 4. Run unit tests
-        run: gradle --no-daemon testDebugUnitTest
+        # الاختبارات على نسخة release أيضاً: لا يُبنى debug ولا يُنشر أبداً.
+        run: gradle --no-daemon testReleaseUnitTest
 
       - name: 5. Build the APK
         run: gradle --no-daemon -PbuildNumber=${{ github.run_number }} assembleRelease

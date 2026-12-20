@@ -54,7 +54,7 @@ android/
 ```bash
 # من مجلد android/
 adb devices                      # لازم يظهر جهازك بحالة device
-gradle :app:installDebug         # يبني Debug ويثبته مباشرة
+gradle :app:installRelease       # يبني Release ويثبته مباشرة
 adb shell am start -n com.brainrot.pigeon.debug/com.brainrot.pigeon.MainActivity
 adb logcat --pid=$(adb shell pidof -s com.brainrot.pigeon.debug)
 ```
@@ -62,11 +62,12 @@ adb logcat --pid=$(adb shell pidof -s com.brainrot.pigeon.debug)
 تثبيت APK موجود بدون إعادة بناء:
 
 ```bash
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-ملاحظة: نسخة الـ Debug تستخدم `applicationId` مختلف
-(`com.brainrot.pigeon.debug`) حتى تنزل جنب النسخة النهائية.
+ملاحظة: نسخة الـ Release تحمل `applicationId` نفسه الذي اعتاد التطبيق
+عليه (`com.brainrot.pigeon.debug`) وتُوقَّع بالمفتاح المشترك، فيُثبَّت التحديث
+فوق النسخة المثبتة دون حذف.
 
 `IG_USER_ID` الافتراضي يُقرأ من `local.properties` (غير مرفوع إلى Git):
 
@@ -85,7 +86,8 @@ pigeon.igAccessToken=<اختياري: تجاوز التوكن المدمج>
 الملف: `.github/workflows/android.yml`.
 
 - يعمل على `push` إلى `main`، وعلى Pull Request، وعلى أي وسم `v*`، ويدوياً.
-- يثبّت JDK 17 وGradle 8.13، ويشغّل `testDebugUnitTest` ثم `assembleDebug` فقط.
+- يثبّت JDK 17 وGradle 8.13، ويشغّل `testReleaseUnitTest` ثم `assembleRelease` فقط.
+- لا يُبنى debug ولا يُنشر: النسخة المنشورة دائماً `app-release.apk` محسّنة بـ R8.
 - يرفع أثراً واحداً `brainrot-pigeon-apk`، وينشر الـ APK في Release باسم `latest`
   مع كل دفعة (عدا Pull Requests).
 
@@ -280,7 +282,7 @@ GET https://graph.facebook.com/v27.0/{IG_USER_ID}
 
 **لم يتم** تنفيذ أي مما يلي، ولا يمكن اعتباره ناجحاً حتى يُجرَّب:
 
-- `gradle assembleDebug` / `bundleRelease` (سيحدث على GitHub Actions).
+- `gradle assembleRelease` (سيحدث على GitHub Actions).
 - `ShareParserTest` و`ScheduleSlotsTest` (JVM، سيُشغَّلان على CI).
 - تثبيت على هاتف أو `adb logcat`.
 - المشاركة الفعلية من تطبيق إنستغرام/TikTok وخطوة اختيار الوقت والتاريخ
