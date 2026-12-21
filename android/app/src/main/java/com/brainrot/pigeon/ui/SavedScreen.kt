@@ -149,6 +149,7 @@ import kotlin.math.sin
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 // الشبكة بلا لون: رمادي فقط، والتعتيم والإطار الأبيض هما ما يميّز الحالة.
 private val CellTop = Color(0xFF1E1E1E)
@@ -896,6 +897,14 @@ private class PreviewVideoHolder {
     var view: VideoView? = null
 }
 
+/** مدة بشكل د:ثا مثل 0:23 (أرقام لاتينية دائماً). */
+private fun previewClock(ms: Long): String {
+    val totalSeconds = (ms.coerceAtLeast(0L) / 1_000L)
+    val minutes = totalSeconds / 60L
+    val seconds = totalSeconds % 60L
+    return String.format(Locale.US, "%d:%02d", minutes, seconds)
+}
+
 /**
  * عرض الريل داخل التطبيق: يشغّل الفيديو المخزّن في Cloudflare من بدايته حتى
  * نهايته، ثم يعيده من البداية في حلقة، والمربع نفسه لا يغلق باللمس. اللمس في
@@ -906,6 +915,22 @@ private fun ReelPreviewDialog(url: String, onDismiss: () -> Unit) {
     var prepared by remember(url) { mutableStateOf(false) }
     var failed by remember(url) { mutableStateOf(false) }
     val holder = remember(url) { PreviewVideoHolder() }
+    // طول الفيديو وموضع التشغيل الحالي: البار والعدّاد يُحسبان منهما.
+    var durationMs by remember(url) { mutableLongStateOf(0L) }
+    var positionMs by remember(url) { mutableLongStateOf(0L) }
+
+    // نقرأ موضع التشغيل باستمرار ما دام الفيديو شغّالاً، فيتقدم البار وعدّاد
+    // الوقت المتبقي، ويعود للصفر لما يعيد الفيديو نفسه من البداية.
+    LaunchedEffect(prepared, url) {
+        while (prepared) {
+            val view = holder.view ?: break
+            val total = view.duration
+            if (total > 0) durationMs = total.toLong()
+            val current = view.currentPosition
+            if (current >= 0) positionMs = current.toLong().coerceAtMost(total.coerceAtLeast(0).toLong())
+            delay(100L)
+        }
+    }
 
     DisposableEffect(url) {
         onDispose {
@@ -958,7 +983,10 @@ private fun ReelPreviewDialog(url: String, onDismiss: () -> Unit) {
                                 view.setOnPreparedListener { media ->
                                     prepared = true
                                     media.isLooping = false
-                                    media.setVolume(0f, 0f)
+                                    // الصوت يعمل مثل أي مشغّل فيديو.
+                                    media.setVolume(1f, 1f)
+                                    if (media.duration > 0) durationMs = media.duration.toLong()
+                                    positionMs = 0L
                                     view.start()
                                 }
                                 // عند النهاية يعود للبداية فوراً ويعيد التشغيل.
@@ -966,6 +994,7 @@ private fun ReelPreviewDialog(url: String, onDismiss: () -> Unit) {
                                     runCatching {
                                         completed.seekTo(0)
                                         completed.start()
+                                        positionMs = 0L
                                     }
                                 }
                                 view.setOnErrorListener { _, _, _ ->
@@ -995,6 +1024,53 @@ private fun ReelPreviewDialog(url: String, onDismiss: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+                // بار التقدم تحت الفيديو: طول الفيديو والوقت المتبقي لنهايته.
+                val total = durationMs.coerceAtLeast(0L)
+                val fraction = if (total > 0L) {
+                    (positionMs.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                val left = (total - positionMs).coerceAtLeast(0L)
+                Column(Modifier.width(214.dp)) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.18f)),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(fraction)
+                                .fillMaxHeight()
+                                .background(Accent),
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.reel_preview_duration,
+                                previewClock(total),
+                            ),
+                            color = Color.White.copy(alpha = 0.74f),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.reel_preview_remaining,
+                                previewClock(left),
+                            ),
+                            color = Color.White.copy(alpha = 0.74f),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
                 Text(
                     text = stringResource(R.string.reel_preview_hint),
                     color = Color.White.copy(alpha = 0.62f),
