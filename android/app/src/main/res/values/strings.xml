@@ -37,6 +37,7 @@
     <string name="reels_empty_body">Open Instagram or TikTok, tap Share on any reel or video, and pick schep — it lands here instantly.</string>
     <string name="reels_registered">Registered in the app</string>
     <string name="reel_download">Download</string>
+    <string name="reel_refresh">Refresh</string>
     <string name="reel_delete">Delete</string>
     <string name="reel_delete_confirm">Tap again to delete</string>
     <string name="reel_schedule">Schedule date &amp; time</string>

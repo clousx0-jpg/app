@@ -233,6 +233,20 @@ class SavedRepository(
     suspend fun scheduleSnapshot(): ScheduleSnapshot? = archive.scheduleSnapshot()
 
     /**
+     * يجدّد ريلاً واحداً فوراً: يسحب Firebase من جديد (السجل والموعد وحالة
+     * الأرشيف) ثم يقرأ غلافه الحالي ويحفظه إن تغيّر.
+     */
+    suspend fun refreshReel(id: String): Result<Unit> {
+        val synced = syncFromRemote()
+        val item = readLocal().firstOrNull { it.id == id } ?: return synced
+        val thumb = thumbnails.thumbnailFor(item.url) ?: return synced
+        if (thumb == item.thumbnail) return synced
+        updateThumbnail(id, thumb)
+        if (item.registered) remote.upload(item.copy(thumbnail = thumb))
+        return synced
+    }
+
+    /**
      * الموعد يُكتب على الخادم فقط. نحفظ الموعد الذي أقره الخادم (قد يتغيّر
      * لو كان يتداخل مع موعد ريل آخر) حتى يعرضه العدّاد نفسه.
      */

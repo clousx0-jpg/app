@@ -249,6 +249,19 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
         _deleteError.value = null
     }
 
+    /**
+     * تحديث فوري لريل واحد: يعيد قراءة Firebase والخادم (السجل والموعد والحالة
+     * والأرشيف والغلاف)، فيظهر كل تغيّر على الخانة بلا انتظار الدورة التالية.
+     */
+    fun refresh(item: SavedItem) {
+        viewModelScope.launch {
+            repository.refreshReel(item.id).onFailure { error ->
+                _scheduleError.value = error.message ?: "could not refresh the reel"
+            }
+            refreshSchedules()
+        }
+    }
+
     /** يغيّر موعد النشر على الخادم من قائمة الضغطة المطوّلة. */
     fun reschedule(item: SavedItem, at: Long) {
         viewModelScope.launch {

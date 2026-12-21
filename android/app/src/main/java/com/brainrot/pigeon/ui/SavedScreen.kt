@@ -26,6 +26,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -360,7 +361,7 @@ fun ReelsRoute(container: AppContainer) {
                     delta = Offset(0f, consumed),
                     gap = reorderGap,
                     range = rangeNow.value,
-                )
+                ).copy(dragged = true)
             }
         }
     }
@@ -478,6 +479,7 @@ fun ReelsRoute(container: AppContainer) {
                             onDrag = { delta ->
                                 drag?.let { current ->
                                     drag = current.moved(delta, reorderGap, reorderableRange)
+                                        .copy(dragged = true)
                                 }
                             },
                             onDragEnd = {
@@ -485,7 +487,15 @@ fun ReelsRoute(container: AppContainer) {
                                 val finished = drag
                                 drag = null
                                 if (finished != null) {
-                                    viewModel.reorder(finished.order.map { reel -> reel.id })
+                                    if (finished.dragged) {
+                                        viewModel.reorder(finished.order.map { reel -> reel.id })
+                                    } else {
+                                        // ضغطة مطوّلة بلا سحب: تُفتح القائمة نفسها.
+                                        val idle = SystemClock.uptimeMillis() - scrollIdleAt
+                                        if (!gridState.isScrollInProgress && idle >= 250L) {
+                                            sheetFor = item
+                                        }
+                                    }
                                 }
                             },
                             onDragCancel = { drag = null },
@@ -500,6 +510,7 @@ fun ReelsRoute(container: AppContainer) {
                                     sheetFor = item
                                 }
                             },
+                            onRefresh = { viewModel.refresh(item) },
                         )
                     }
                 }
@@ -532,6 +543,10 @@ fun ReelsRoute(container: AppContainer) {
                 viewModel.download(target)
             },
             onPublishNow = { viewModel.publishNow(target) },
+            onRefresh = {
+                sheetFor = null
+                viewModel.refresh(target)
+            },
             onReschedule = {
                 sheetFor = null
                 editingFor = target
@@ -577,6 +592,7 @@ private fun ReelSheet(
     onDismiss: () -> Unit,
     onDownload: () -> Unit,
     onPublishNow: () -> Unit,
+    onRefresh: () -> Unit,
     onReschedule: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -667,6 +683,17 @@ private fun ReelSheet(
                         color = if (publishing) scheme.onSurfaceVariant else Accent,
                         modifier = Modifier.size(20.dp),
                     )
+                }
+            }
+
+            // تحديث فوري: يقرأ Firebase والخادم من جديد لكل معلومات هذا الريل.
+            if (scheduled != null) {
+                SheetRow(
+                    label = stringResource(R.string.reel_refresh),
+                    tint = scheme.onSurface,
+                    onClick = onRefresh,
+                ) {
+                    RefreshGlyph(color = scheme.onSurface, modifier = Modifier.size(22.dp))
                 }
             }
 
@@ -783,6 +810,7 @@ private fun ReelCell(
     onDragCancel: () -> Unit,
     onClick: () -> Unit,
     onOpenSettings: () -> Unit,
+    onRefresh: () -> Unit,
 ) {
     // الغلاف يُقرأ أولاً من الكاش بشكل متزامن، فالخانة التي تعود إلى الشاشة
     // بعد تمرير ترسم صورتها في أول إطار بدل أن تعيد تنزيلها من الشبكة.
@@ -887,6 +915,12 @@ private fun ReelCell(
                     onDragEnd = { onDragEnd() },
                     onDragCancel = { onDragCancel() },
                 )
+            }
+            // ريل ما زال يُضاف وقائمة الخطوات الثلاثة معروضة: ضغطتان متتاليتان
+            // على الغلاف تجدّدان حالته فوراً في كل مرة.
+            .pointerInput(item.id, item.ingest != null, interactive) {
+                if (item.ingest == null || !interactive) return@pointerInput
+                detectTapGestures(onDoubleTap = { onRefresh() })
             }
             .clickable(
                 enabled = exit == null && item.ingest == null && interactive,
@@ -1712,6 +1746,49 @@ internal fun CalendarGlyph(color: Color, modifier: Modifier = Modifier) {
     }
 }
 
+/** سهم دائري: صف "تحديث" في قائمة الريل. */
+@Composable
+private fun RefreshGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val s = size.minDimension
+        val stroke = s * 0.11f
+        val inset = s * 0.16f
+        val radius = s * 0.34f
+        val centre = s * 0.5f
+
+        drawArc(
+            color = color,
+            startAngle = -50f,
+            sweepAngle = 280f,
+            useCenter = false,
+            topLeft = Offset(inset, inset),
+            size = Size(s - inset * 2, s - inset * 2),
+            style = Stroke(stroke, cap = StrokeCap.Round),
+        )
+
+        // رأس السهم عند نهاية القوس أعلى اليسار (زاوية 230 درجة).
+        val end = Offset(
+            centre + radius * -0.643f,
+            centre + radius * -0.766f,
+        )
+        val leg = s * 0.22f
+        drawLine(
+            color = color,
+            start = end,
+            end = Offset(end.x - leg * 0.996f, end.y + leg * 0.087f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = end,
+            end = Offset(end.x - leg * 0.258f, end.y + leg * 0.967f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
 /** ثلاث نقاط رأسية: زر إعدادات الريل داخل الخانة. */
 @Composable
 private fun DotsGlyph(color: Color, modifier: Modifier = Modifier) {
@@ -1913,6 +1990,7 @@ private fun DragPreview(
             onDragCancel = {},
             onClick = {},
             onOpenSettings = {},
+            onRefresh = {},
         )
     }
 }
@@ -1923,6 +2001,8 @@ private data class ReelDrag(
     val order: List<SavedItem>,
     val offset: Offset,
     val cell: IntSize,
+    // هل تحرّكت الخانة فعلاً؟ الضغطة المطوّلة بلا حركة تفتح القائمة.
+    val dragged: Boolean = false,
 )
 
 /** موضع خانة [index] داخل الشبكة (إزاحتها عن الخانة الأولى). */
