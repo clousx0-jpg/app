@@ -140,9 +140,11 @@ import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -244,6 +246,10 @@ private const val HIGHLIGHT_MS = 1_800L
 // الشبكة تحته بسرعة تكبر كلما غاص في الشريط، فتصل يد المالك لأي خانة.
 private const val DRAG_SCROLL_EDGE_DP = 88f
 private const val DRAG_SCROLL_SPEED_DP = 1200f
+// أقصى تعمّق في شريط الحافة يُحتسب في السرعة (نسبة من عرض الشريط).
+// السحب أبعد من ذلك لا يزيدها أكثر. القوة = الجذر التربيعي للنسبة، فتتسارع
+// السرعة مع كل دفعة إضافية للأعلى أو للأسفل.
+private const val DRAG_SCROLL_MAX_PUSH = 1.8f
 
 /**
  * صفحة الريلز: شريط أيقونة الشبكة مثل إنستغرام ثم خانات ريلز قائمة (9:16)
@@ -377,8 +383,13 @@ fun ReelsRoute(
             }
             if (overshoot == 0f) continue
 
-            // نخمد البداية ونبلغ السرعة الكاملة عند حافة الشاشة تماماً.
-            val strength = (overshoot / edgePx).coerceIn(-1f, 1f)
+            // تبدأ السرعة خفيفة عند أول شريط الحافة وتزيد كلما سحب المالك
+            // الريل أبعد للأعلى أو للأسفل، حتى فوق حافة الشاشة نفسها.
+            val push = (overshoot / edgePx).coerceIn(
+                -DRAG_SCROLL_MAX_PUSH,
+                DRAG_SCROLL_MAX_PUSH,
+            )
+            val strength = push * sqrt(abs(push))
             val consumed = gridState.scrollBy(
                 (scrollSpeed * strength * elapsed.coerceAtMost(1f / 30f)),
             )
