@@ -222,6 +222,10 @@ private const val GRID_COLUMNS = 3
 // بدل فكّ صورة إنستغرام الكاملة ثم تصغيرها على الشاشة.
 private const val THUMB_TARGET_PX = 360
 
+// أول ثلاثة ريلز في القريد (الأقرب نشراً): عدّادهم وحالتهم يتحدّثان لحظياً
+// من ساعة الخادم كل ثانية.
+private const val LIVE_REELS = 3
+
 // السحب التلقائي: إذا وصل الريل المحمول إلى هذا الشريط من الحافة تحرّكت
 // الشبكة تحته بسرعة تكبر كلما غاص في الشريط، فتصل يد المالك لأي خانة.
 private const val DRAG_SCROLL_EDGE_DP = 88f
@@ -451,13 +455,14 @@ fun ReelsRoute(container: AppContainer) {
                         items = shown,
                         key = { _, item -> item.id },
                         contentType = { _, _ -> "reel" },
-                    ) { _, item ->
+                    ) { index, item ->
                         ReelCell(
                             // بلا أنيميشن موضع لكل خانة: إنستغرام يقفز الشبكة فوراً
                             // عند الحذف، والأنيميشن لكل خانة عبء إضافي على التمرير.
                             modifier = Modifier,
                             item = item,
                             clock = clock,
+                            liveClock = index < LIVE_REELS,
                             // بقية الشبكة تبهت والخانة المفتوحة إعداداتها تبرز.
                             dimAlpha = if (sheetItem != null && sheetItem?.id != item.id) {
                                 sheetDim
@@ -793,6 +798,8 @@ private fun ReelCell(
     modifier: Modifier = Modifier,
     item: SavedItem,
     clock: StateFlow<Long>,
+    // أول ثلاث خانات: عدّادها وحالتها يُقرآن لحظياً كل ثانية من ساعة الخادم.
+    liveClock: Boolean = false,
     // شفافية الخانة جاهزة من القريد: لا أنيميشن تعتيم داخل كل خانة.
     dimAlpha: Float,
     focused: Boolean,
@@ -1083,6 +1090,7 @@ private fun ReelCell(
                         schedule = schedule,
                         scheduledAt = scheduledAt,
                         clock = clock,
+                        liveClock = liveClock,
                     )
                 } else {
                     Text(
@@ -1158,16 +1166,18 @@ private fun ScheduleStateLine(
     schedule: PublishSchedule,
     scheduledAt: Long,
     clock: StateFlow<Long>,
+    liveClock: Boolean = false,
 ) {
-    // الخانات المنشورة لا تحتاج الساعة إطلاقاً. للبقية نسحب الساعة بخطوة
-    // مناسبة لنصّها: ثانية واحدة فقط حين يقترب الموعد، وإلا كل نصف دقيقة.
-    // هكذا لا تُعاد تركيب الخانات المعروضة كل ثانية أثناء التمرير.
-    val needsClock = schedule.state != ScheduleSlots.STATE_PUBLISHED
+    // الخانات المنشورة لا تحتاج الساعة إطلاقاً. أول ثلاث خانات تسحب الساعة
+    // كل ثانية دائماً، والبقية بخطوة مناسبة لنصّها حتى لا تُعاد تركيب كل
+    // الخانات المعروضة كل ثانية أثناء التمرير.
+    val needsClock = liveClock || schedule.state != ScheduleSlots.STATE_PUBLISHED
     val now by produceState(
         initialValue = if (needsClock) clock.value else 0L,
         schedule.state,
         schedule.at,
         clock,
+        liveClock,
     ) {
         if (!needsClock) return@produceState
         while (true) {
@@ -1177,6 +1187,7 @@ private fun ScheduleStateLine(
             val live = schedule.state != ScheduleSlots.STATE_SCHEDULED
             delay(
                 when {
+                    liveClock -> 1_000L
                     live -> 2_000L
                     remaining in 1..3_600_000L -> 1_000L
                     remaining > 3_600_000L -> 30_000L

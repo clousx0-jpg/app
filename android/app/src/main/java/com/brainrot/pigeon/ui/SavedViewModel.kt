@@ -53,11 +53,9 @@ private const val INGEST_TIMEOUT_MS = 180_000L
 
 // العدّ التنازلي وحالة النشر من الخادم وحده: نقرأ لقطة `/schedules` دورياً،
 // ونحرّك الساعة المعروضة من نفس نقطة وقت الخادم بين لقطة وأخرى.
-private const val SCHEDULE_POLL_MS = 15_000L
-
-// الريل الأول (الأقرب للنشر): نقرأ لقطته من الخادم كل ثانيتين قرب موعده أو
-// أثناء خروجه، فيتحدّث العدّاد وحالته لحظياً حتى يختفي بعد التنظيف.
-private const val FIRST_REEL_POLL_MS = 2_000L
+// الريلز الثلاثة الأولى (الأقرب للنشر): نقرأ لقطة المواعيد من الخادم كل
+// ثانيتين دائماً، فيتحدّث العدّاد وحالتهم لحظياً من ساعة الخادم نفسها.
+private const val LIVE_POLL_MS = 2_000L
 private const val FIRST_REEL_WINDOW_MS = 120_000L
 
 // إعادة محاولة الأغلفة الناقصة/المنتهية دورياً بدل انتظار إغلاق التطبيق.
@@ -225,27 +223,21 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
                         schedule.state == ScheduleSlots.STATE_CLEANING ||
                         schedule.state == ScheduleSlots.STATE_PUBLISHED
                 } || (soonest != null && soonest - now <= FIRST_REEL_WINDOW_MS)
-                // الريل الأول قرب موعده أو في طريق النشر/التنظيف: نسحب Firebase
-                // أيضاً حتى تظهر حالته وتختفي عند الحذف ولو انقطع البث الحيّ.
+                // ريل قرب موعده أو في طريق النشر/التنظيف: نسحب Firebase أيضاً
+                // حتى تظهر حالته وتختفي عند الحذف ولو انقطع البث الحيّ.
                 if (live) repository.syncFromRemote()
-                delay(if (live) FIRST_REEL_POLL_MS else SCHEDULE_POLL_MS)
+                delay(LIVE_POLL_MS)
             }
         }
         // ساعة العرض تنطلق من وقت الخادم ولا تتقدّم إلا بساعة الجهاز المستقرة،
-        // فلا يهم ضبط ساعة الهاتف ولا يوجد عدّاد ثانٍ يخالف الخادم.
+        // فلا يهم ضبط ساعة الهاتف ولا يوجد عدّاد ثانٍ يخالف الخادم. تدقّ كل
+        // ثانية دائماً حتى يتحدّث عدّاد الريلز الأولى لحظياً.
         viewModelScope.launch {
             while (isActive) {
                 val anchor = clock.value
                 _serverNow.value =
                     anchor.serverTime + (SystemClock.elapsedRealtime() - anchor.elapsed)
-                // العدّاد بالثواني لا يهم إلا لريل موعده قريب؛ لو كل المواعيد بعيدة
-                // نخفّض التحديث إلى كل ١٠ ثوانٍ فلا تُوقظ الشبكة كل ثانية.
-                val now = _serverNow.value
-                val soonest = serverSchedules.value.values
-                    .mapNotNull { schedule -> schedule.at.takeIf { it > 0L } }
-                    .minOrNull()
-                val soon = soonest != null && soonest - now <= 60L * 60L * 1000L
-                delay(if (soon) 1_000L else 10_000L)
+                delay(1_000L)
             }
         }
         pollArchives()
