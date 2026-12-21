@@ -413,6 +413,9 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
         _downloads.update { it - id }
     }
 
+    /** رابط الفيديو المخزّن في Cloudflare لعرضه لمحة داخل التطبيق. */
+    fun previewUrl(item: SavedItem): String? = repository.previewUrl(item)
+
     /**
      * يدير عمر حالة الإضافة: يرقّيها إلى نجاح لحظة اكتمال الخطوات الثلاث فعلياً
      * في Firebase/Cloudflare، ثم يمسحها بعد إظهار العلامة مدة قصيرة فتعود

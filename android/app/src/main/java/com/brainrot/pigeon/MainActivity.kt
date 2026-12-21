@@ -17,12 +17,16 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     private var requestedTab by mutableStateOf(AppTab.PROFILE)
+    private var openKey by mutableStateOf(0)
+    // الريل الذي طُلب من المشاركة التركيز عليه في الشبكة.
+    private var focusReel by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
         requestedTab = tabFromIntent(intent) ?: AppTab.PROFILE
+        focusReel = intent?.getStringExtra(EXTRA_FOCUS_REEL)
         val container = (application as PigeonApp).container
 
         setContent {
@@ -30,6 +34,9 @@ class MainActivity : ComponentActivity() {
                 PigeonRoot(
                     container = container,
                     requestedTab = requestedTab,
+                    openKey = openKey,
+                    focusReel = focusReel,
+                    onFocusConsumed = { focusReel = null },
                 )
             }
         }
@@ -47,7 +54,11 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        tabFromIntent(intent)?.let { requestedTab = it }
+        tabFromIntent(intent)?.let {
+            requestedTab = it
+            openKey += 1
+        }
+        focusReel = intent.getStringExtra(EXTRA_FOCUS_REEL)
     }
 
     private fun tabFromIntent(intent: Intent?): AppTab? =
@@ -59,5 +70,6 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_TAB = "com.brainrot.pigeon.extra.TAB"
+        const val EXTRA_FOCUS_REEL = "com.brainrot.pigeon.extra.FOCUS_REEL"
     }
 }

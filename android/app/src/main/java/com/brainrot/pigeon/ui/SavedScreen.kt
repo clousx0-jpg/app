@@ -1,7 +1,9 @@
 package com.brainrot.pigeon.ui
 
 import android.content.Context
+import android.net.Uri
 import android.os.SystemClock
+import android.widget.VideoView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
@@ -54,14 +56,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -75,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -86,6 +92,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -107,6 +114,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -129,10 +139,14 @@ import com.brainrot.pigeon.ui.theme.TextPrimary
 import com.brainrot.pigeon.ui.util.openExternal
 import com.brainrot.pigeon.ui.util.toast
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -226,6 +240,12 @@ private const val THUMB_TARGET_PX = 360
 // من ساعة الخادم كل ثانية.
 private const val LIVE_REELS = 3
 
+// مدة اللمعة القصيرة على الريل القادم من المشاركة.
+private const val HIGHLIGHT_MS = 1_800L
+
+// مدة لمحة الفيديو داخل التطبيق قبل أن تُغلق وحدها.
+private const val PREVIEW_MS = 8_000L
+
 // السحب التلقائي: إذا وصل الريل المحمول إلى هذا الشريط من الحافة تحرّكت
 // الشبكة تحته بسرعة تكبر كلما غاص في الشريط، فتصل يد المالك لأي خانة.
 private const val DRAG_SCROLL_EDGE_DP = 88f
@@ -244,7 +264,11 @@ private const val DRAG_SCROLL_SPEED_DP = 1200f
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReelsRoute(container: AppContainer) {
+fun ReelsRoute(
+    container: AppContainer,
+    focusReel: String? = null,
+    onFocusConsumed: () -> Unit = {},
+) {
     val viewModel: SavedViewModel = viewModel(
         factory = viewModelFactory {
             initializer { SavedViewModel(container.saved) }
@@ -266,6 +290,10 @@ fun ReelsRoute(container: AppContainer) {
     // الخانة التي فُتحت لها القائمة السفلية، والريل الذي يُعدَّل موعده.
     var sheetFor by remember { mutableStateOf<SavedItem?>(null) }
     var editingFor by remember { mutableStateOf<SavedItem?>(null) }
+    // الريل القادم من المشاركة: نلمّع عليه لمحة قصيرة بعد النزول إليه.
+    var highlightId by remember { mutableStateOf<String?>(null) }
+    // رابط فيديو Cloudflare المعروض كلمحة داخل التطبيق.
+    var previewLink by remember { mutableStateOf<String?>(null) }
 
     // تعتيم واحد يحسبه القريد مرة واحدة وترثه الخانات، بدل أن يملك كل خانة
     // أنيميشن تعتيم خاصاً بها يعمل وهو في حالته الطبيعية بلا سبب.
@@ -383,6 +411,32 @@ fun ReelsRoute(container: AppContainer) {
         if (editingFor != null && editItem == null) editingFor = null
     }
 
+    // الريل القادم من المشاركة: ننتظر ظهوره في الشبكة، ننزل به إلى وسطها،
+    // ثم نسلّط عليه لمعة بيضاء قصيرة تدلّك على مكانه.
+    LaunchedEffect(focusReel) {
+        val id = focusReel ?: return@LaunchedEffect
+        val index = withTimeoutOrNull(10_000L) {
+            snapshotFlow { items.indexOfFirst { it.id == id } }.first { it >= 0 }
+        }
+        if (index == null) {
+            onFocusConsumed()
+            return@LaunchedEffect
+        }
+        withFrameNanos { }
+        val info = gridState.layoutInfo
+        val viewport = info.viewportEndOffset - info.viewportStartOffset
+        val cellHeight = info.visibleItemsInfo.firstOrNull()?.size?.height ?: 0
+        val offset = if (cellHeight in 1 until viewport) -(viewport - cellHeight) / 2 else 0
+        gridState.animateScrollToItem(index = index, scrollOffset = offset)
+        highlightId = id
+        onFocusConsumed()
+    }
+    LaunchedEffect(highlightId) {
+        val id = highlightId ?: return@LaunchedEffect
+        delay(HIGHLIGHT_MS + 150L)
+        if (highlightId == id) highlightId = null
+    }
+
     // سبب فشل التحميل يظهر كرسالة بدل البقاء على 0% أو علامة تعجّب صامتة.
     LaunchedEffect(downloads) {
         val failure = downloads.entries.firstOrNull { it.value.error != null }
@@ -470,6 +524,7 @@ fun ReelsRoute(container: AppContainer) {
                                 1f
                             },
                             focused = sheetItem?.id == item.id,
+                            highlighted = highlightId == item.id,
                             images = images,
                             download = downloads[item.id],
                             exit = exits[item.id],
@@ -543,6 +598,15 @@ fun ReelsRoute(container: AppContainer) {
             download = downloads[target.id],
             publishing = target.id in publishing,
             onDismiss = { sheetFor = null },
+            onPreview = {
+                val link = viewModel.previewUrl(target)
+                if (link == null || !target.isArchived()) {
+                    toast(context, context.getString(R.string.reel_preview_unavailable))
+                } else {
+                    sheetFor = null
+                    previewLink = link
+                }
+            },
             onDownload = {
                 sheetFor = null
                 viewModel.download(target)
@@ -581,11 +645,16 @@ fun ReelsRoute(container: AppContainer) {
             },
         )
     }
+
+    previewLink?.let { link ->
+        ReelPreviewDialog(url = link, onDismiss = { previewLink = null })
+    }
 }
 
 /**
- * قائمة سفلية مثل إنستغرام: تُفتح من زر الثلاث نقاط داخل الخانة، صفوفها
- * أيقونة ونص، وتُغلق بالضغط على الخلفية الفارغة أو بالسحب للأسفل.
+ * قائمة إعدادات الريل: بطاقة سفلية مدمجة بنفس هوية التطبيق (رمادي داكن ونص
+ * أبيض وأيقونات رفيعة)، في كتلتين: إجراءات الريل ثم الحذف وحده.
+ * تُفتح من زر الثلاث نقاط داخل الخانة وتُغلق بالخلفية أو بالسحب للأسفل.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -595,6 +664,7 @@ private fun ReelSheet(
     download: DownloadUi?,
     publishing: Boolean,
     onDismiss: () -> Unit,
+    onPreview: () -> Unit,
     onDownload: () -> Unit,
     onPublishNow: () -> Unit,
     onRefresh: () -> Unit,
@@ -605,6 +675,7 @@ private fun ReelSheet(
     var confirmingDelete by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     val downloadPercent = download?.percent ?: 0
+    val scheduled = item.schedule
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -612,126 +683,184 @@ private fun ReelSheet(
         containerColor = scheme.surfaceContainerHigh,
         contentColor = scheme.onSurface,
         tonalElevation = 0.dp,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        dragHandle = { SheetHandle() },
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(bottom = 10.dp),
+                .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
         ) {
-            // رقم الريل: تعرف بالضبط أي ريل تعدّل إعداداته.
+            // رأس مختصر: رقم الريل وموعده فقط.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 24.dp, end = 24.dp, top = 2.dp, bottom = 12.dp),
+                    .padding(start = 6.dp, end = 6.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(Accent.copy(alpha = 0.18f)),
+                        .height(24.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(scheme.surfaceContainerHighest)
+                        .padding(horizontal = 9.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = "#$number",
                         color = Accent,
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                     )
                 }
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.reel_number, number),
                         color = scheme.onSurface,
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     item.schedule?.at?.takeIf { it > 0L }?.let { at ->
                         Text(
                             text = ScheduleSlots.formatShort(at),
                             color = scheme.onSurfaceVariant,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                         )
                     }
                 }
             }
 
-            if (SchedulePolicy.canScheduleUrl(item.url)) {
+            SheetGroup {
+                // معاينة الفيديو المخزّن في Cloudflare داخل التطبيق كلمحة قصيرة.
                 SheetRow(
-                    label = if (download?.running == true) {
-                        stringResource(R.string.reel_downloading, downloadPercent)
-                    } else {
-                        stringResource(R.string.reel_download)
-                    },
-                    tint = scheme.onSurface,
-                    onClick = onDownload,
+                    label = stringResource(R.string.reel_view),
+                    tint = Accent,
+                    onClick = onPreview,
                 ) {
-                    DownloadGlyph(color = scheme.onSurface, modifier = Modifier.size(22.dp))
+                    ReelGlyph(color = Accent, modifier = Modifier.size(16.dp))
+                }
+
+                if (SchedulePolicy.canScheduleUrl(item.url)) {
+                    SheetDivider()
+                    SheetRow(
+                        label = if (download?.running == true) {
+                            stringResource(R.string.reel_downloading, downloadPercent)
+                        } else {
+                            stringResource(R.string.reel_download)
+                        },
+                        tint = scheme.onSurface,
+                        onClick = onDownload,
+                    ) {
+                        DownloadGlyph(color = scheme.onSurface, modifier = Modifier.size(16.dp))
+                    }
+                }
+
+                // النشر الآن: يلغي العدّاد ويبدأ نفس سلسلة النشر على الخادم فوراً.
+                if (scheduled != null && !scheduled.isPublishing) {
+                    SheetDivider()
+                    SheetRow(
+                        label = if (publishing) {
+                            stringResource(R.string.reel_publish_now_running)
+                        } else {
+                            stringResource(R.string.reel_publish_now)
+                        },
+                        tint = if (publishing) scheme.onSurfaceVariant else Accent,
+                        onClick = { if (!publishing) onPublishNow() },
+                    ) {
+                        PublishNowGlyph(
+                            color = if (publishing) scheme.onSurfaceVariant else Accent,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+
+                // تحديث فوري: يقرأ Firebase والخادم من جديد لكل معلومات هذا الريل.
+                if (scheduled != null) {
+                    SheetDivider()
+                    SheetRow(
+                        label = stringResource(R.string.reel_refresh),
+                        tint = scheme.onSurface,
+                        onClick = onRefresh,
+                    ) {
+                        RefreshGlyph(color = scheme.onSurface, modifier = Modifier.size(16.dp))
+                    }
+                }
+
+                if (SchedulePolicy.canSchedule(item)) {
+                    SheetDivider()
+                    SheetRow(
+                        label = if (scheduled == null) {
+                            stringResource(R.string.reel_schedule)
+                        } else {
+                            stringResource(R.string.schedule_change)
+                        },
+                        tint = scheme.onSurface,
+                        onClick = onReschedule,
+                    ) {
+                        CalendarGlyph(color = scheme.onSurface, modifier = Modifier.size(16.dp))
+                    }
                 }
             }
 
-            // النشر الآن: يلغي العدّاد ويبدأ نفس سلسلة النشر على الخادم فوراً.
-            val scheduled = item.schedule
-            if (scheduled != null && !scheduled.isPublishing) {
-                SheetRow(
-                    label = if (publishing) {
-                        stringResource(R.string.reel_publish_now_running)
-                    } else {
-                        stringResource(R.string.reel_publish_now)
-                    },
-                    tint = if (publishing) scheme.onSurfaceVariant else Accent,
-                    onClick = { if (!publishing) onPublishNow() },
-                ) {
-                    PublishNowGlyph(
-                        color = if (publishing) scheme.onSurfaceVariant else Accent,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-
-            // تحديث فوري: يقرأ Firebase والخادم من جديد لكل معلومات هذا الريل.
-            if (scheduled != null) {
-                SheetRow(
-                    label = stringResource(R.string.reel_refresh),
-                    tint = scheme.onSurface,
-                    onClick = onRefresh,
-                ) {
-                    RefreshGlyph(color = scheme.onSurface, modifier = Modifier.size(22.dp))
-                }
-            }
-
-            if (SchedulePolicy.canSchedule(item)) {
-                SheetRow(
-                    label = if (item.schedule == null) {
-                        stringResource(R.string.reel_schedule)
-                    } else {
-                        stringResource(R.string.schedule_change)
-                    },
-                    tint = scheme.onSurface,
-                    onClick = onReschedule,
-                ) {
-                    CalendarGlyph(color = scheme.onSurface, modifier = Modifier.size(22.dp))
-                }
-            }
+            Spacer(Modifier.height(8.dp))
 
             // الحذف لا رجعة فيه: ضغطة أولى تسأل، والثانية تحذف.
-            SheetRow(
-                label = if (confirmingDelete) {
-                    stringResource(R.string.reel_delete_confirm)
-                } else {
-                    stringResource(R.string.reel_delete)
-                },
-                tint = DeleteTint,
-                onClick = {
-                    if (confirmingDelete) onDelete() else confirmingDelete = true
-                },
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = scheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                TrashGlyph(color = DeleteTint, modifier = Modifier.size(22.dp))
+                SheetRow(
+                    label = if (confirmingDelete) {
+                        stringResource(R.string.reel_delete_confirm)
+                    } else {
+                        stringResource(R.string.reel_delete)
+                    },
+                    tint = DeleteTint,
+                    onClick = {
+                        if (confirmingDelete) onDelete() else confirmingDelete = true
+                    },
+                ) {
+                    TrashGlyph(color = DeleteTint, modifier = Modifier.size(16.dp))
+                }
             }
         }
     }
+}
+
+@Composable
+private fun SheetHandle() {
+    Box(
+        modifier = Modifier
+            .padding(top = 9.dp, bottom = 5.dp)
+            .width(34.dp)
+            .height(4.dp)
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.outline),
+    )
+}
+
+/** كتلة إجراءات واحدة بحواف دائرية تجعل القائمة مدمجة ومتراصّة. */
+@Composable
+private fun SheetGroup(content: @Composable () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column { content() }
+    }
+}
+
+@Composable
+private fun SheetDivider() {
+    HorizontalDivider(
+        color = Outline,
+        thickness = 1.dp,
+        modifier = Modifier.padding(start = 50.dp),
+    )
 }
 
 @Composable
@@ -745,12 +874,158 @@ private fun SheetRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 24.dp, vertical = 15.dp),
+            .padding(horizontal = 11.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) { icon() }
-        Text(text = label, color = tint, fontSize = 15.sp)
+        Box(
+            modifier = Modifier
+                .size(27.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(Color.White.copy(alpha = 0.055f)),
+            contentAlignment = Alignment.Center,
+        ) { icon() }
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private class PreviewVideoHolder {
+    var view: VideoView? = null
+}
+
+/**
+ * لمحة سريعة على الريل: يشغّل الفيديو المخزّن في Cloudflare داخل التطبيق،
+ * بلا صوت وعلى التكرار، ثم يُغلق وحده بعد مدة قصيرة أو بلمسة واحدة.
+ */
+@Composable
+private fun ReelPreviewDialog(url: String, onDismiss: () -> Unit) {
+    var prepared by remember(url) { mutableStateOf(false) }
+    var failed by remember(url) { mutableStateOf(false) }
+    val holder = remember(url) { PreviewVideoHolder() }
+    val remaining = remember(url) { Animatable(1f) }
+
+    LaunchedEffect(url) {
+        remaining.animateTo(0f, tween(PREVIEW_MS.toInt(), easing = LinearEasing))
+        onDismiss()
+    }
+
+    DisposableEffect(url) {
+        onDispose {
+            runCatching { holder.view?.stopPlayback() }
+            holder.view = null
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.82f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier
+                        .width(214.dp)
+                        .aspectRatio(REEL_ASPECT)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color.Black)
+                        .border(
+                            1.dp,
+                            Color.White.copy(alpha = 0.14f),
+                            RoundedCornerShape(18.dp),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            VideoView(ctx).also { view ->
+                                holder.view = view
+                                view.setVideoURI(Uri.parse(url))
+                                view.setOnPreparedListener { media ->
+                                    prepared = true
+                                    media.isLooping = true
+                                    media.setVolume(0f, 0f)
+                                    view.start()
+                                }
+                                view.setOnErrorListener { _, _, _ ->
+                                    failed = true
+                                    true
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    // لمسة واحدة في أي مكان تغلق المعاينة.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onDismiss,
+                            ),
+                    )
+
+                    if (!prepared && !failed) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = Accent,
+                            strokeWidth = 2.dp,
+                        )
+                    }
+                    if (failed) {
+                        Text(
+                            text = stringResource(R.string.reel_preview_failed),
+                            color = TextPrimary,
+                            style = MaterialTheme.typography.labelMedium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                        )
+                    }
+
+                    // شريط رفيع ينفد مع مدة اللمحة.
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(Color.White.copy(alpha = 0.14f)),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = remaining.value
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                }
+                                .background(Accent.copy(alpha = 0.9f)),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = stringResource(R.string.reel_preview_hint),
+                    color = Color.White.copy(alpha = 0.62f),
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
     }
 }
 
@@ -802,7 +1077,9 @@ private fun ReelCell(
     liveClock: Boolean = false,
     // شفافية الخانة جاهزة من القريد: لا أنيميشن تعتيم داخل كل خانة.
     dimAlpha: Float,
+    // الخانة المفتوحة إعداداتها تبرز، والريل القادم من المشاركة يلمع.
     focused: Boolean,
+    highlighted: Boolean = false,
     images: AvatarLoader,
     download: DownloadUi?,
     exit: ReelExitKind?,
@@ -879,10 +1156,17 @@ private fun ReelCell(
     }
 
     val haptics = LocalHapticFeedback.current
+    // الريل القادم من المشاركة: لمعة بيضاء قصيرة ونبضة حجم تشير إليه.
+    val highlight = if (highlighted) remember(item.id) { Animatable(0f) } else null
+    if (highlight != null) {
+        LaunchedEffect(Unit) {
+            highlight.animateTo(1f, tween(HIGHLIGHT_MS.toInt(), easing = LinearEasing))
+        }
+    }
     // طبقة الرسم تُضاف فقط عند وجود ما يستحقّها: خانة ساكنة في شبكة من 40 خانة
     // لا تحتاج طبقة خاصة. والقيم المتحرّكة تُقرأ داخل lambda الرسم لا في
     // التركيب، فلا يُعاد تركيب الخانة في كل إطار أثناء السحب أو الخروج.
-    val needsLayer = hidden || exiting || dragging || dimAlpha != 1f
+    val needsLayer = hidden || exiting || dragging || dimAlpha != 1f || highlighted
 
     Box(
         modifier = modifier
@@ -894,8 +1178,12 @@ private fun ReelCell(
                 if (needsLayer) {
                     Modifier.graphicsLayer {
                         alpha = if (hidden) 0f else dimAlpha * (exitCellAlpha?.value ?: 1f)
+                        val pulse = highlight?.let { anim ->
+                            val p = anim.value
+                            1f + 0.07f * (1f - p) * sin(p * 6.2831855f)
+                        } ?: 1f
                         val scale = (if (dragging) 1.06f else 1f) *
-                            (exitCellScale?.value ?: 1f)
+                            (exitCellScale?.value ?: 1f) * pulse
                         scaleX = scale
                         scaleY = scale
                     }
@@ -906,6 +1194,28 @@ private fun ReelCell(
             .then(
                 if (focused || dragging) {
                     Modifier.border(1.dp, Accent, RoundedCornerShape(6.dp))
+                } else {
+                    Modifier
+                },
+            )
+            .then(
+                if (highlight != null) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        val flash = (1f - highlight.value).coerceIn(0f, 1f)
+                        if (flash > 0f) {
+                            drawRect(Color.White.copy(alpha = 0.18f * flash * flash))
+                            val stroke = 2.5.dp.toPx()
+                            val inset = stroke / 2f
+                            drawRoundRect(
+                                color = Accent.copy(alpha = flash),
+                                topLeft = Offset(inset, inset),
+                                size = Size(size.width - stroke, size.height - stroke),
+                                cornerRadius = CornerRadius(6.dp.toPx()),
+                                style = Stroke(width = stroke),
+                            )
+                        }
+                    }
                 } else {
                     Modifier
                 },

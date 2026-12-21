@@ -1149,7 +1149,7 @@ class Default(WorkerEntrypoint):
 
         # ملف عام يقرأه Meta وقت النشر: بلا X-Api-Key لأن Graph API لا يرسله.
         if parts[0] == "media" and len(parts) == 2 and method in ("GET", "HEAD"):
-            return await self._media(parts[1], method)
+            return await self._media(parts[1], method, request.headers.get("range"))
 
         # غلاف الريل المخزّن في R2: رابط ثابت لا تنتهي صلاحيته، تقرأه التطبيقات
         # مباشرة بلا مفتاح (مثل رابط الصورة في أي شبكة).
@@ -1365,8 +1365,8 @@ class Default(WorkerEntrypoint):
             },
         )
 
-    async def _media(self, reel_id, method="GET"):
-        """نسخة عامة من الملف لـMeta: بلا Content-Disposition: attachment."""
+    async def _media(self, reel_id, method="GET", range_header=None):
+        """نسخة عامة من الملف لـMeta وللمعاينة داخل التطبيق (بلا attachment)."""
         reel_id = _safe_id(reel_id)
         if not reel_id:
             return _error("bad id", 404)
@@ -1386,16 +1386,46 @@ class Default(WorkerEntrypoint):
             size = getattr(obj, "size", None)
             if size is not None:
                 headers["content-length"] = str(size)
+            headers["accept-ranges"] = "bytes"
             return Response("", headers=headers)
 
         obj = await self.env.FILES.get(self._key(reel_id))
         if obj is None:
             return _error("not stored yet", 404)
+        headers["accept-ranges"] = "bytes"
+
+        # مشغّل الفيديو في التطبيق يطلب أجزاء من الملف عبر Range: نعيد الجزء
+        # المطلوب بحالة 206، وإذا تعذّرت القراءة نرجع الملف كاملاً كما قبل.
+        spec = _clean(range_header)
+        if spec.lower().startswith("bytes="):
+            raw = None
+            try:
+                raw = _as_bytes(await obj.arrayBuffer())
+                total = len(raw)
+                start_s, _, end_s = spec[6:].split(",")[0].strip().partition("-")
+                if start_s == "":
+                    start = max(0, total - int(end_s))
+                    end = total - 1
+                else:
+                    start = int(start_s)
+                    end = int(end_s) if end_s else total - 1
+                if start >= total or start > end:
+                    headers["content-range"] = f"bytes */{total}"
+                    return Response("", status=416, headers=headers)
+                end = min(end, total - 1)
+                chunk = raw[start : end + 1]
+                headers["content-range"] = f"bytes {start}-{end}/{total}"
+                headers["content-length"] = str(len(chunk))
+                return Response(chunk, status=206, headers=headers)
+            except Exception:  # noqa: BLE001 - نكمل بالملف الكامل
+                if raw is not None:
+                    headers["content-length"] = str(len(raw))
+                    return Response(raw, headers=headers)
+
         # Meta تحتاج content-length صريحاً لتقبل تنزيل الفيديو من هذا الرابط.
         size = getattr(obj, "size", None)
         if size is not None:
             headers["content-length"] = str(size)
-        headers["accept-ranges"] = "bytes"
         return Response(obj.body, headers=headers)
 
     async def _thumb(self, reel_id, method="GET"):

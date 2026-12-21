@@ -160,6 +160,13 @@ class ReelArchive(
     val configured: Boolean get() = base.isNotBlank()
 
     /**
+     * رابط معاينة الفيديو المخزّن في R2 للعرض داخل التطبيق: نفس مسار /media
+     * العام (بلا مفتاح، بلا attachment) فيقدر مشغّل الفيديو يبثّه مباشرة.
+     */
+    fun previewUrl(id: String): String? =
+        if (configured && id.isNotBlank()) "$base/media/$id" else null
+
+    /**
      * يطلب من الخادم تنزيل الريل وتخزينه. يعيد `null` إذا قُبل الطلب،
      * أو رسالة الخطأ القادمة من الشبكة/الخادم حتى تظهر للمستخدم.
      */

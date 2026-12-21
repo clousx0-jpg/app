@@ -41,6 +41,12 @@ private const val PAGE_COUNT = 2
 fun PigeonRoot(
     container: AppContainer,
     requestedTab: AppTab,
+    // يتغيّر مع كل طلب فتح جديد (مشاركة جديدة) حتى يعود التطبيق للشبكة ولو
+    // كان الطلب السابق هو نفسه.
+    openKey: Int = 0,
+    // ريل وصل من المشاركة: الشبكة تنزل عليه وتلمّع عليه لمحة قصيرة.
+    focusReel: String? = null,
+    onFocusConsumed: () -> Unit = {},
 ) {
     val pagerState = rememberPagerState(
         initialPage = if (requestedTab == AppTab.SAVED) GRID_PAGE else PROFILE_PAGE,
@@ -48,7 +54,7 @@ fun PigeonRoot(
     )
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(requestedTab) {
+    LaunchedEffect(requestedTab, openKey) {
         val target = if (requestedTab == AppTab.SAVED) GRID_PAGE else PROFILE_PAGE
         if (pagerState.settledPage != target) pagerState.animateScrollToPage(target)
     }
@@ -76,7 +82,11 @@ fun PigeonRoot(
             ),
         ) { page ->
             when (page) {
-                GRID_PAGE -> ReelsRoute(container)
+                GRID_PAGE -> ReelsRoute(
+                    container = container,
+                    focusReel = focusReel,
+                    onFocusConsumed = onFocusConsumed,
+                )
                 else -> ProfileRoute(
                     container = container,
                     active = pagerState.settledPage == PROFILE_PAGE,

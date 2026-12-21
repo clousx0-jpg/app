@@ -125,6 +125,8 @@ class ShareReceiverActivity : ComponentActivity() {
     private var minute by mutableStateOf(ScheduleSlots.PUBLISH_MINUTE)
     private var date by mutableStateOf<LocalDate?>(null)
     private var pending by mutableStateOf<List<SavedItem>>(emptyList())
+    // الريل الذي أُضيف الآن: يفتح عليه التطبيق عند الضغط على "عرض".
+    private var addedId by mutableStateOf<String?>(null)
 
     private val intake by lazy { ShareIntake(this) }
 
@@ -151,6 +153,7 @@ class ShareReceiverActivity : ComponentActivity() {
             // الملفات المحلية لا يستطيع Cloudflare نشرها؛ تُحفظ فوراً كما قبل.
             if (prepared.none { SchedulePolicy.canSchedule(it) }) {
                 container.saved.addAll(prepared)
+                addedId = prepared.firstOrNull()?.id
                 phase = SharePhase.Added(detailOf(prepared))
                 return@launch
             }
@@ -238,6 +241,7 @@ class ShareReceiverActivity : ComponentActivity() {
         phase = SharePhase.Saving
         lifecycleScope.launch {
             saved.addAll(assigned)
+            addedId = assigned.firstOrNull()?.id
             phase = SharePhase.Added(detailOf(assigned))
         }
     }
@@ -267,6 +271,7 @@ class ShareReceiverActivity : ComponentActivity() {
         startActivity(
             Intent(this, MainActivity::class.java).apply {
                 putExtra(MainActivity.EXTRA_TAB, AppTab.SAVED.name)
+                addedId?.let { putExtra(MainActivity.EXTRA_FOCUS_REEL, it) }
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_CLEAR_TOP or

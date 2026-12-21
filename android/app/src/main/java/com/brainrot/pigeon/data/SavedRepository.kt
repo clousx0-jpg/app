@@ -264,6 +264,9 @@ class SavedRepository(
      */
     suspend fun scheduleSnapshot(): ScheduleSnapshot? = archive.scheduleSnapshot()
 
+    /** رابط معاينة الفيديو المخزّن في Cloudflare للعرض داخل التطبيق. */
+    fun previewUrl(item: SavedItem): String? = archive.previewUrl(item.id)
+
     /**
      * يجدّد ريلاً واحداً فوراً: يسحب Firebase من جديد (السجل والموعد وحالة
      * الأرشيف) ثم يقرأ غلافه الحالي ويحفظه إن تغيّر.
