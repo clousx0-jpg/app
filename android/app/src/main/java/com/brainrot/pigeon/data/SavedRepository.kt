@@ -74,6 +74,12 @@ class SavedRepository(
     /** معرّفات ظهرت لها علامة خروج مرة واحدة: لا نعيد الأنيميشن كل مزامنة. */
     private val exitedIds = mutableSetOf<String>()
 
+    /**
+     * ريلز حُذفت في هذه الجلسة: لا يجوز أن يعيدها للظهور سجل Firebase قديم
+     * ولا رفع متأخر لغلاف أو تحديث عابر بعد الحذف.
+     */
+    private val deletedIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     private val _cleanupExits = MutableSharedFlow<SavedItem>(extraBufferCapacity = 16)
 
     /** ريلز اكتمل تنظيفها على الخادم؛ تعرض الشبكة تأكيد التنظيف ثم تختفي. */
@@ -161,11 +167,37 @@ class SavedRepository(
      * ثم يُمحى محلياً. لو فشل الخادم يبقى العنصر في القائمة مع رسالة الخطأ بدل
      * أن يبقى فيديو في التخزين بلا سجل.
      */
-    suspend fun deleteReel(item: SavedItem): Result<Unit> {
-        val remoteResult = archive.deleteRemote(item.id)
-        if (remoteResult.isFailure) return remoteResult
-        delete(item.id)
-        return Result.success(Unit)
+    suspend fun deleteReel(item: SavedItem): Result<Unit> = syncLock.withLock {
+        deletedIds += item.id
+        var lastError: Throwable? = null
+
+        // محاولات قليلة مع تحقق فعلي من Firebase: لا نقول "انحذف" إلا بعد أن
+        // يختفي السجل والموعد من الخادم فعلاً. لو بقي أحدهما نعيد الطلب بدل
+        // أن يختفي محلياً ثم تعيده المزامنة.
+        for (attempt in 0 until 3) {
+            if (attempt > 0) delay(1_200L * attempt)
+            val remoteResult = archive.deleteRemote(item.id)
+            if (remoteResult.isFailure) {
+                lastError = remoteResult.exceptionOrNull()
+                val message = lastError?.message.orEmpty()
+                // رفض 4xx (مثل "يُنشر الآن") نهائي: لا فائدة من التكرار.
+                if (message.startsWith("server HTTP 4")) break
+                continue
+            }
+
+            val reels = remote.fetchAll().getOrNull()
+            val schedules = remote.fetchSchedules().getOrNull()
+            val gone = reels != null && reels.none { it.id == item.id } &&
+                schedules != null && !schedules.containsKey(item.id)
+            if (gone) {
+                delete(item.id)
+                return@withLock Result.success(Unit)
+            }
+            lastError = IOException("the reel is still on the server")
+        }
+
+        deletedIds -= item.id
+        Result.failure(lastError ?: IOException("delete failed"))
     }
 
     /**
@@ -237,10 +269,13 @@ class SavedRepository(
      * الأرشيف) ثم يقرأ غلافه الحالي ويحفظه إن تغيّر.
      */
     suspend fun refreshReel(id: String): Result<Unit> {
+        if (id in deletedIds) return Result.success(Unit)
         val synced = syncFromRemote()
         val item = readLocal().firstOrNull { it.id == id } ?: return synced
         val thumb = thumbnails.thumbnailFor(item.url) ?: return synced
         if (thumb == item.thumbnail) return synced
+        // ريل حُذف أثناء القراءة: لا نرفع غلافاً يعيد إنشاء سجله.
+        if (id in deletedIds) return synced
         updateThumbnail(id, thumb)
         if (item.registered) remote.upload(item.copy(thumbnail = thumb))
         return synced
@@ -362,7 +397,15 @@ class SavedRepository(
             }
         }
 
-        val liveRemote = remoteItems.filterNot { it.id in cleanedIds }
+        // ريل محذوف ظهر في نسخة قديمة من Firebase: لا نعيده للشبكة، ونطلب
+        // من الخادم حذفه مرة أخرى بهدوء.
+        deletedIds.forEach { id ->
+            if (id in remoteIds || remoteSchedules.containsKey(id)) {
+                scope.launch { archive.deleteRemote(id) }
+            }
+        }
+
+        val liveRemote = remoteItems.filterNot { it.id in cleanedIds || it.id in deletedIds }
 
         context.savedStore.edit { prefs ->
             val stored = decode(prefs[SAVED_ITEMS_KEY])
@@ -404,7 +447,7 @@ class SavedRepository(
                 )
             }
             local.forEach { item ->
-                if (item.id in cleanedIds) return@forEach
+                if (item.id in cleanedIds || item.id in deletedIds) return@forEach
                 val remoteHasSchedule = remoteSchedules.containsKey(item.id)
                 val schedule = remoteSchedules[item.id] ?: item.schedule
                 val watched = item.id in activePublishIds ||
@@ -608,8 +651,11 @@ class SavedRepository(
                 }
                 found.forEach { (id, thumb) ->
                     if (thumb == null) return@forEach
+                    // ريل حُذف بينما كان البحث جارياً: لا نحدّثه ولا نرفعه.
+                    if (id in deletedIds) return@forEach
                     updateThumbnail(id, thumb)
                     val item = byId[id] ?: return@forEach
+                    if (id in deletedIds) return@forEach
                     // نرفعه إلى Firebase أيضاً، وإلا أعادت المزامنة الرابط المنتهي.
                     remote.upload(item.copy(thumbnail = thumb))
                 }

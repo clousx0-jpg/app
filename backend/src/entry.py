@@ -2781,14 +2781,24 @@ class Default(WorkerEntrypoint):
                 )
 
         key = self._key(reel_id)
-        try:
-            await self.env.FILES.delete(key)
-        except Exception as exc:  # noqa: BLE001
+        last_error = None
+        # محاولتان: حذف R2 قد يفشل عابراً، والريل المحذوف لا يجوز أن يبقى
+        # محفوظاً بسبب خطأ لحظي.
+        for attempt in range(2):
+            if attempt:
+                await asyncio.sleep(0.6)
+            try:
+                await self.env.FILES.delete(key)
+                last_error = None
+            except Exception as exc:  # noqa: BLE001
+                last_error = _describe(exc)[:200]
+            if await _object_exists(self.env, key) is not True:
+                break
+        if last_error:
             return _json(
                 {
                     "ok": False,
-                    "error": "could not delete the archived file: %s"
-                    % _describe(exc)[:200],
+                    "error": "could not delete the archived file: %s" % last_error,
                 },
                 status=503,
             )
@@ -2799,7 +2809,17 @@ class Default(WorkerEntrypoint):
                 status=503,
             )
 
-        if not await self._forget_reel(db, reel_id):
+        # غلاف R2 إضافي: حذفه لا يعطّل الحذف لكن نزيله حتى لا يبقى أثر للريل.
+        try:
+            await self.env.FILES.delete(self._thumb_key(reel_id))
+        except Exception:  # noqa: BLE001
+            pass
+
+        forgotten = await self._forget_reel(db, reel_id)
+        if not forgotten:
+            await asyncio.sleep(0.6)
+            forgotten = await self._forget_reel(db, reel_id)
+        if not forgotten:
             return _json(
                 {
                     "ok": False,

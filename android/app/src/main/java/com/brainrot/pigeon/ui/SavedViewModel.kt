@@ -170,6 +170,9 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
 
     /** ريلز طُلب نشرها الآن وطلباتها في الطريق: تُعطَّل أزرارها حتى يردّ الخادم. */
     private val _publishingIds = MutableStateFlow<Set<String>>(emptySet())
+
+    /** ريلز طلب حذفها في الطريق: تمنع الضغط المكرّر على زر الحذف. */
+    private val deletingIds = mutableSetOf<String>()
     val publishingIds: StateFlow<Set<String>> = _publishingIds.asStateFlow()
 
     /** آخر نقطة ساعة من الخادم؛ كل العرض يُحسب منها. */
@@ -250,21 +253,23 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
      * لو فشل الحذف تُرفع العلامة ويبقى الريل في مكانه.
      */
     fun delete(item: SavedItem) {
-        if (marks.value.containsKey(item.id)) return
-        marks.update { it + (item.id to ExitMark(item, ReelExitKind.Deleted)) }
+        if (marks.value.containsKey(item.id) || !deletingIds.add(item.id)) return
 
         viewModelScope.launch {
             val startedAt = System.currentTimeMillis()
             val error = repository.deleteReel(item).exceptionOrNull()
             if (error != null) {
-                marks.update { it - item.id }
+                deletingIds.remove(item.id)
                 _deleteError.value = error.message ?: "delete failed"
                 return@launch
             }
 
+            // الخادم أكّد الحذف: الآن تظهر علامة الحذف وتختفي الخانة فعلاً.
+            marks.update { it + (item.id to ExitMark(item, ReelExitKind.Deleted)) }
             val remaining = EXIT_HOLD_MS - (System.currentTimeMillis() - startedAt)
             if (remaining > 0L) delay(remaining)
             marks.update { it - item.id }
+            deletingIds.remove(item.id)
         }
     }
 
