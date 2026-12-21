@@ -1619,20 +1619,25 @@ private fun ScheduleStateLine(
 
 @Composable
 private fun PublishSchedule.liveStageText(now: Long): String = when {
-    state == ScheduleSlots.STATE_CLEANING -> stringResource(R.string.reel_live_stage_cleaning)
+    // نشر فعلي على إنستغرام أو اكتماله: يبقى هذا النص حتى لو كان الموعد في
+    // المستقبل (نشر يدوي).
     state == ScheduleSlots.STATE_PUBLISHED || publishedAt > 0L ->
         stringResource(R.string.reel_live_stage_published)
+    state == ScheduleSlots.STATE_CLEANING -> stringResource(R.string.reel_live_stage_cleaning)
     state == ScheduleSlots.STATE_VERIFYING -> stringResource(R.string.reel_live_stage_verifying)
     state == ScheduleSlots.STATE_PUBLISHING -> stringResource(R.string.reel_live_stage_publishing)
+    // ما دام الموعد لم يحن بعد، اعرض العدّاد حتى آخر ثانية، بغضّ النظر عن
+    // حالة التحضير (prepared/preparing/creating)، كي لا يختفي العدّاد قبل
+    // وقت النشر.
+    at > 0L && at > now -> stringResource(
+        R.string.reel_countdown,
+        ScheduleSlots.formatCountdown(at - now),
+    )
     state == ScheduleSlots.STATE_PREPARED -> stringResource(R.string.reel_live_stage_prepared)
     state == ScheduleSlots.STATE_PREPARING -> stringResource(R.string.reel_live_stage_preparing)
     state == ScheduleSlots.STATE_CREATING -> stringResource(R.string.reel_live_stage_creating)
     state == ScheduleSlots.STATE_UNVERIFIED -> stringResource(R.string.reel_live_stage_unverified)
     state == ScheduleSlots.STATE_FAILED -> stringResource(R.string.reel_live_stage_failed)
-    at > now -> stringResource(
-        R.string.reel_countdown,
-        ScheduleSlots.formatCountdown(at - now),
-    )
     else -> stringResource(R.string.reel_live_stage_scheduled)
 }
 
