@@ -51,9 +51,17 @@ private const val INGEST_RESULT_HOLD_MS = 1_400L
 /** سقف انتظار خطوات الإضافة؛ بعده تُعلن الخانة فاشلة بدل التحميل الأبدي. */
 private const val INGEST_TIMEOUT_MS = 180_000L
 
-// العدّ التنازلي وحالة النشر من الخادم وحده: نقرأ لقطة `/schedules` كل خمس
-// ثوانٍ، ونحرّك الساعة المعروضة من نفس نقطة وقت الخادم بين لقطة وأخرى.
+// العدّ التنازلي وحالة النشر من الخادم وحده: نقرأ لقطة `/schedules` دورياً،
+// ونحرّك الساعة المعروضة من نفس نقطة وقت الخادم بين لقطة وأخرى.
 private const val SCHEDULE_POLL_MS = 15_000L
+
+// الريل الأول (الأقرب للنشر): نقرأ لقطته من الخادم كل ثانيتين قرب موعده أو
+// أثناء خروجه، فيتحدّث العدّاد وحالته لحظياً حتى يختفي بعد التنظيف.
+private const val FIRST_REEL_POLL_MS = 2_000L
+private const val FIRST_REEL_WINDOW_MS = 120_000L
+
+// إعادة محاولة الأغلفة الناقصة/المنتهية دورياً بدل انتظار إغلاق التطبيق.
+private const val THUMBNAIL_RETRY_MS = 30_000L
 
 /** نقطة ساعة الخادم: وقته لحظة القراءة، وما مضى عليه بساعة الجهاز المستقرة. */
 private data class ClockAnchor(val serverTime: Long, val elapsed: Long)
@@ -197,7 +205,30 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
         viewModelScope.launch {
             while (isActive) {
                 refreshSchedules()
-                delay(SCHEDULE_POLL_MS)
+                val anchor = clock.value
+                val now = anchor.serverTime + (SystemClock.elapsedRealtime() - anchor.elapsed)
+                val reels = serverSchedules.value.values
+                val soonest = reels
+                    .filter { it.at > 0L }
+                    .filter {
+                        it.state != ScheduleSlots.STATE_PUBLISHED &&
+                            it.state != ScheduleSlots.STATE_FAILED &&
+                            it.state != ScheduleSlots.STATE_UNVERIFIED
+                    }
+                    .minOfOrNull { it.at }
+                val live = reels.any { schedule ->
+                    schedule.state == ScheduleSlots.STATE_CREATING ||
+                        schedule.state == ScheduleSlots.STATE_PREPARING ||
+                        schedule.state == ScheduleSlots.STATE_PREPARED ||
+                        schedule.state == ScheduleSlots.STATE_PUBLISHING ||
+                        schedule.state == ScheduleSlots.STATE_VERIFYING ||
+                        schedule.state == ScheduleSlots.STATE_CLEANING ||
+                        schedule.state == ScheduleSlots.STATE_PUBLISHED
+                } || (soonest != null && soonest - now <= FIRST_REEL_WINDOW_MS)
+                // الريل الأول قرب موعده أو في طريق النشر/التنظيف: نسحب Firebase
+                // أيضاً حتى تظهر حالته وتختفي عند الحذف ولو انقطع البث الحيّ.
+                if (live) repository.syncFromRemote()
+                delay(if (live) FIRST_REEL_POLL_MS else SCHEDULE_POLL_MS)
             }
         }
         // ساعة العرض تنطلق من وقت الخادم ولا تتقدّم إلا بساعة الجهاز المستقرة،
@@ -451,11 +482,19 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
 
     private fun pollArchives() {
         viewModelScope.launch {
+            var lastThumbsAt = System.currentTimeMillis()
             while (isActive) {
                 val processing = live.value.any { it.isProcessing() }
                 // نزامن دائماً: الريل المنشور يختفي من القائمة والقاعدة بلا حاجة
                 // لإغلاق التطبيق وفتحه من جديد.
                 repository.syncFromRemote()
+                val now = System.currentTimeMillis()
+                if (now - lastThumbsAt >= THUMBNAIL_RETRY_MS) {
+                    lastThumbsAt = now
+                    // غلاف فشل جلبه وقت الإضافة يُعاد طلبه هنا بدل انتظار
+                    // إغلاق التطبيق وفتحه من جديد.
+                    repository.ensureThumbnails()
+                }
                 // احتياط فقط لو انقطع البث الحيّ؛ التحديث اللحظي يأتي منه،
                 // فالسحب الدوري أثناء المعالجة يبقى هادئاً ولا يزاحم الشبكة.
                 delay(if (processing) 3_000 else 30_000)
@@ -464,5 +503,5 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
     }
 }
 
-/** اكتملت خطوات الإضافة الثلاث فعلياً، لا بمؤقت محلي. */
-private fun SavedItem.isIngestComplete(): Boolean = isIngestReady()
+/** حُفظ الريل فعلاً في Firebase (التسجيل والجدولة)، لا بمؤقت محلي. */
+private fun SavedItem.isIngestComplete(): Boolean = isIngestSaved()

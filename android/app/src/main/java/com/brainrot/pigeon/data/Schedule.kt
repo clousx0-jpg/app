@@ -259,6 +259,24 @@ object SchedulePolicy {
  * دالة واحدة يستخدمها المستودع والبث الحيّ معاً، حتى لا تختلف النتيجة بين
  * القائمة المخزّنة والقائمة المعروضة.
  */
+/** تقدّم حالة النشر: لا نسمح لنسخة أقدم أن تُرجع الخانة إلى حالة سابقة. */
+private fun scheduleRank(state: String): Int = when (state) {
+    ScheduleSlots.STATE_CREATING -> 1
+    ScheduleSlots.STATE_PREPARING -> 2
+    ScheduleSlots.STATE_PREPARED -> 3
+    ScheduleSlots.STATE_PUBLISHING -> 4
+    ScheduleSlots.STATE_VERIFYING -> 5
+    ScheduleSlots.STATE_FAILED -> 5
+    ScheduleSlots.STATE_UNVERIFIED -> 5
+    ScheduleSlots.STATE_CLEANING -> 6
+    ScheduleSlots.STATE_PUBLISHED -> 7
+    else -> 0
+}
+
+/** آخر لحظة تقدّم في السجل: الأحدث يعني نسخة أحدث من الخادم. */
+private fun scheduleStamp(schedule: PublishSchedule): Long =
+    maxOf(schedule.stageAt, schedule.cleanupAt, schedule.publishedAt)
+
 fun mergeSchedules(incoming: PublishSchedule?, existing: PublishSchedule?): PublishSchedule? {
     if (existing == null) return incoming
     if (incoming == null) return existing
@@ -268,7 +286,19 @@ fun mergeSchedules(incoming: PublishSchedule?, existing: PublishSchedule?): Publ
     val existingRich = existing.stageAt > 0L || existing.cleanupAt > 0L ||
         existing.cleanupActive || existing.cleanupR2Deleted || !existing.cleanupRecordsPresent ||
         !existing.cleanupError.isNullOrBlank()
-    val preferIncoming = incoming.state != existing.state || incomingRich || !existingRich
+    // نسخة الخادم الدورية قد تصل متأخرة عن البث الحيّ من Firebase؛ لا نسمح
+    // لها بإرجاع الحالة (مثلاً من publishing إلى scheduled) أو مسح العدّاد.
+    val incomingStamp = scheduleStamp(incoming)
+    val existingStamp = scheduleStamp(existing)
+    val preferIncoming = when {
+        incomingStamp != existingStamp -> incomingStamp > existingStamp
+        incoming.state != existing.state -> {
+            val incomingRank = scheduleRank(incoming.state)
+            val existingRank = scheduleRank(existing.state)
+            incomingRank > existingRank || (incomingRank == existingRank && incomingRich)
+        }
+        else -> incomingRich || !existingRich
+    }
     val base = if (preferIncoming) incoming else existing
     val other = if (preferIncoming) existing else incoming
     return base.copy(

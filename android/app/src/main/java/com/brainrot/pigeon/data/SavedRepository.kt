@@ -251,8 +251,28 @@ class SavedRepository(
      * لو كان يتداخل مع موعد ريل آخر) حتى يعرضه العدّاد نفسه.
      */
     private suspend fun pushSchedule(id: String, at: Long) {
-        val saved = archive.setSchedule(id, at).getOrNull()
+        var saved = archive.setSchedule(id, at).getOrNull()
         if (saved == null) {
+            // قد يكون الخادم كتب الموعد ثم انقطع الردّ: نتحقق من Firebase
+            // أولاً بدل إعلان فشل كاذب والموعد محفوظ فعلاً.
+            val existing = remote.fetchSchedules().getOrNull()
+                ?.get(id)
+                ?.takeIf { it.at > 0L }
+            if (existing != null) {
+                saveSchedule(id, existing, synced = true)
+                return
+            }
+            delay(1_500L)
+            saved = archive.setSchedule(id, at).getOrNull()
+        }
+        if (saved == null) {
+            val existing = remote.fetchSchedules().getOrNull()
+                ?.get(id)
+                ?.takeIf { it.at > 0L }
+            if (existing != null) {
+                saveSchedule(id, existing, synced = true)
+                return
+            }
             markIngestFailed(id)
             return
         }
@@ -372,6 +392,15 @@ class SavedRepository(
                     schedule = schedule,
                     scheduleSynced = remoteSchedules.containsKey(item.id) || localItem?.scheduleSynced == true,
                     ingest = localItem?.ingest,
+                    // لا نمسح غلافاً محلياً موجوداً إذا غاب عن سجل Firebase.
+                    thumbnail = item.thumbnail ?: localItem?.thumbnail,
+                    archiveState = item.archiveState ?: localItem?.archiveState,
+                    archiveProgress = if (item.archiveState != null) {
+                        item.archiveProgress
+                    } else {
+                        localItem?.archiveProgress ?: item.archiveProgress
+                    },
+                    downloadUrl = item.downloadUrl ?: localItem?.downloadUrl,
                 )
             }
             local.forEach { item ->
@@ -396,6 +425,14 @@ class SavedRepository(
                         schedule = mergeSchedules(schedule, existing.schedule),
                         scheduleSynced = existing.scheduleSynced || item.scheduleSynced || remoteHasSchedule,
                         ingest = existing.ingest ?: item.ingest,
+                        thumbnail = existing.thumbnail ?: item.thumbnail,
+                        archiveState = existing.archiveState ?: item.archiveState,
+                        archiveProgress = if (existing.archiveState != null) {
+                            existing.archiveProgress
+                        } else {
+                            maxOf(existing.archiveProgress, item.archiveProgress)
+                        },
+                        downloadUrl = existing.downloadUrl ?: item.downloadUrl,
                     )
                 }
             }
@@ -584,9 +621,14 @@ class SavedRepository(
         val thumb = item.thumbnail ?: thumbnails.thumbnailFor(link)
         if (thumb != null && thumb != item.thumbnail) updateThumbnail(item.id, thumb)
 
-        if (!remote.upload(item.copy(thumbnail = thumb))) {
-            markIngestFailed(item.id)
-            return
+        if (!uploadWithRetry(item.copy(thumbnail = thumb))) {
+            // قد يكون الرفع نجح على الخادم وانقطع الردّ: نتحقق من Firebase
+            // قبل الحكم بالفشل.
+            val exists = remote.fetchAll().getOrNull()?.any { it.id == item.id } == true
+            if (!exists) {
+                markIngestFailed(item.id)
+                return
+            }
         }
         markRegistered(item.id)
 
@@ -595,6 +637,15 @@ class SavedRepository(
         if (SchedulePolicy.canScheduleUrl(link)) {
             archive.request(item.copy(thumbnail = thumb), tiktok.resolve(link))
         }
+    }
+
+    /** يرفع السجل مع محاولات قصيرة: انقطاع عابر لا يعني أن الريل لم يُحفظ. */
+    private suspend fun uploadWithRetry(item: SavedItem): Boolean {
+        repeat(3) { attempt ->
+            if (remote.upload(item)) return true
+            if (attempt < 2) delay(900L * (attempt + 1))
+        }
+        return false
     }
 
     private suspend fun markRegistered(id: String) {
@@ -612,16 +663,34 @@ class SavedRepository(
      * يبقى في حالة الأرشيف القادمة من الخادم.
      */
     suspend fun markIngestFailed(id: String) {
+        // لا نعلن الفشل قبل التأكد من Firebase: كثير من الأخطاء انقطاع ردّ بعد
+        // أن حُفظ الريل وجُدول فعلاً، فكانت الخانة تعرض علامة فشل كاذبة.
+        val remoteItems = remote.fetchAll().getOrNull()
+        val remoteSchedules = remote.fetchSchedules().getOrDefault(emptyMap())
+        val remoteSaved = remoteItems?.any { it.id == id } == true
+        val remoteSchedule = remoteSchedules[id]?.takeIf { it.at > 0L }
+
         context.savedStore.edit { prefs ->
             val next = decode(prefs[SAVED_ITEMS_KEY]).map { saved ->
                 if (saved.id != id) return@map saved
                 val ingest = saved.ingest ?: return@map saved
                 if (ingest.phase != IngestPhase.LOADING) return@map saved
-                // إذا اكتملت الشروط الفعلية، لا نقلب الحالة إلى فشل بسبب خطأ عابر.
-                if (saved.isIngestReady()) {
-                    return@map saved.copy(ingest = ingest.copy(phase = IngestPhase.SUCCESS))
+
+                var updated = saved
+                if (remoteSaved && !updated.registered) {
+                    updated = updated.copy(registered = true)
                 }
-                saved.copy(ingest = ingest.copy(phase = IngestPhase.FAILED))
+                if (remoteSchedule != null) {
+                    updated = updated.copy(
+                        schedule = mergeSchedules(remoteSchedule, updated.schedule),
+                        scheduleSynced = true,
+                    )
+                }
+                // إذا اكتملت الخطوتان الفعليتان فلا فشل: الأرشفة تكمل في الخلفية.
+                if (updated.isIngestSaved()) {
+                    return@map updated.copy(ingest = ingest.copy(phase = IngestPhase.SUCCESS))
+                }
+                updated.copy(ingest = ingest.copy(phase = IngestPhase.FAILED))
             }
             prefs[SAVED_ITEMS_KEY] = json.encodeToString(next)
         }
@@ -633,7 +702,7 @@ class SavedRepository(
                 if (saved.id != id) return@map saved
                 val ingest = saved.ingest ?: return@map saved
                 if (ingest.phase == IngestPhase.SUCCESS) return@map saved
-                if (ingest.phase == IngestPhase.LOADING || saved.isIngestReady()) {
+                if (ingest.phase == IngestPhase.LOADING || saved.isIngestSaved()) {
                     saved.copy(ingest = ingest.copy(phase = IngestPhase.SUCCESS))
                 } else {
                     saved

@@ -72,6 +72,12 @@ data class SavedItem(
     /** اكتملت خطوات الإضافة الثلاث فعلياً: تسجيل، جدولة، أرشفة. */
     fun isIngestReady(): Boolean = registered && scheduleSynced && isArchived()
 
+    /**
+     * حُفظ الريل فعلاً في Firebase: التسجيل والجدولة تمّا. الأرشفة في Cloudflare
+     * تكمل في الخلفية ولا تُعتبر فشلاً في الإضافة.
+     */
+    fun isIngestSaved(): Boolean = registered && scheduleSynced
+
     /** الخادم ما زال يعالج الريل: تُعرض نسبة التقدّم على الخانة. */
     fun isProcessing(): Boolean = when (archiveState) {
         ArchiveState.QUEUED, ArchiveState.DOWNLOADING, ArchiveState.STORING -> true

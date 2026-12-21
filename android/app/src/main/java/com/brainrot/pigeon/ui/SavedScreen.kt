@@ -817,14 +817,19 @@ private fun ReelCell(
     val cached = remember(item.thumbnail) { images.peek(item.thumbnail, THUMB_TARGET_PX) }
     val thumbnail by produceState<ImageBitmap?>(initialValue = cached, item.thumbnail) {
         if (value == null) {
-            value = item.thumbnail
-                ?.takeIf { it.isNotBlank() }
-                ?.let { url -> images.load(url, targetSize = THUMB_TARGET_PX) }
+            val url = item.thumbnail?.takeIf { it.isNotBlank() }
+            if (url != null) {
+                value = images.load(url, targetSize = THUMB_TARGET_PX)
+                // فشل عابر (شبكة أو رابط موقع منتهي): محاولة ثانية بدل خانة بلا غلاف.
+                if (value == null) {
+                    delay(1_500L)
+                    value = images.load(url, targetSize = THUMB_TARGET_PX)
+                }
+            }
         }
     }
 
     val bitmap = thumbnail
-    val processing = item.isProcessing()
     val busy = download?.running == true
 
     // ظهور الغلاف بتلاشي بدل ما يقفز الصورة دفعة واحدة. لكن الخانة التي جاء
@@ -1088,16 +1093,6 @@ private fun ReelCell(
                     )
                 }
             }
-        }
-
-        // نسبة معالجة الريل على Cloudflare (0..100) قبل أن يصير قابلاً للتحميل.
-        if (item.ingest == null && processing && !busy) {
-            ProcessingBar(
-                progress = item.archiveProgress,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 5.dp, end = 5.dp, bottom = 19.dp),
-            )
         }
 
         // نزيل التحميل من الخادم إلى الجهاز: النسبة فوق البطاقة.
@@ -1798,39 +1793,6 @@ private fun DotsGlyph(color: Color, modifier: Modifier = Modifier) {
         drawCircle(color, radius = radius, center = Offset(centreX, size.height * 0.18f))
         drawCircle(color, radius = radius, center = Offset(centreX, size.height * 0.50f))
         drawCircle(color, radius = radius, center = Offset(centreX, size.height * 0.82f))
-    }
-}
-
-@Composable
-private fun ProcessingBar(progress: Int, modifier: Modifier = Modifier) {
-    val clamped = progress.coerceIn(0, 100)
-    val fraction by animateFloatAsState(
-        targetValue = clamped / 100f,
-        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
-        label = "archive-fraction",
-    )
-
-    Column(modifier.fillMaxWidth()) {
-        Text(
-            text = "$clamped%",
-            color = Color.White.copy(alpha = 0.9f),
-            fontSize = 8.sp,
-        )
-        Spacer(Modifier.height(3.dp))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(2.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(Color.White.copy(alpha = 0.25f)),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth(fraction)
-                    .fillMaxHeight()
-                    .background(Accent),
-            )
-        }
     }
 }
 
