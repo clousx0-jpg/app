@@ -92,7 +92,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -242,9 +241,6 @@ private const val LIVE_REELS = 3
 
 // مدة اللمعة القصيرة على الريل القادم من المشاركة.
 private const val HIGHLIGHT_MS = 1_800L
-
-// مدة لمحة الفيديو داخل التطبيق قبل أن تُغلق وحدها.
-private const val PREVIEW_MS = 8_000L
 
 // السحب التلقائي: إذا وصل الريل المحمول إلى هذا الشريط من الحافة تحرّكت
 // الشبكة تحته بسرعة تكبر كلما غاص في الشريط، فتصل يد المالك لأي خانة.
@@ -901,20 +897,15 @@ private class PreviewVideoHolder {
 }
 
 /**
- * لمحة سريعة على الريل: يشغّل الفيديو المخزّن في Cloudflare داخل التطبيق،
- * بلا صوت وعلى التكرار، ثم يُغلق وحده بعد مدة قصيرة أو بلمسة واحدة.
+ * عرض الريل داخل التطبيق: يشغّل الفيديو المخزّن في Cloudflare من بدايته حتى
+ * نهايته، ثم يعيده من البداية في حلقة، والمربع نفسه لا يغلق باللمس. اللمس في
+ * أي مكان فاضي حوله يغلق العرض ويوقف الصوت والتشغيل.
  */
 @Composable
 private fun ReelPreviewDialog(url: String, onDismiss: () -> Unit) {
     var prepared by remember(url) { mutableStateOf(false) }
     var failed by remember(url) { mutableStateOf(false) }
     val holder = remember(url) { PreviewVideoHolder() }
-    val remaining = remember(url) { Animatable(1f) }
-
-    LaunchedEffect(url) {
-        remaining.animateTo(0f, tween(PREVIEW_MS.toInt(), easing = LinearEasing))
-        onDismiss()
-    }
 
     DisposableEffect(url) {
         onDispose {
@@ -949,6 +940,13 @@ private fun ReelPreviewDialog(url: String, onDismiss: () -> Unit) {
                             1.dp,
                             Color.White.copy(alpha = 0.14f),
                             RoundedCornerShape(18.dp),
+                        )
+                        // الضغط على الفيديو نفسه لا يغلق العرض: يستهلك اللمسة
+                        // وحدها حتى لا تصل إلى الخلفية.
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -959,9 +957,16 @@ private fun ReelPreviewDialog(url: String, onDismiss: () -> Unit) {
                                 view.setVideoURI(Uri.parse(url))
                                 view.setOnPreparedListener { media ->
                                     prepared = true
-                                    media.isLooping = true
+                                    media.isLooping = false
                                     media.setVolume(0f, 0f)
                                     view.start()
+                                }
+                                // عند النهاية يعود للبداية فوراً ويعيد التشغيل.
+                                view.setOnCompletionListener { completed ->
+                                    runCatching {
+                                        completed.seekTo(0)
+                                        completed.start()
+                                    }
                                 }
                                 view.setOnErrorListener { _, _, _ ->
                                     failed = true
@@ -970,16 +975,6 @@ private fun ReelPreviewDialog(url: String, onDismiss: () -> Unit) {
                             }
                         },
                         modifier = Modifier.fillMaxSize(),
-                    )
-                    // لمسة واحدة في أي مكان تغلق المعاينة.
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = onDismiss,
-                            ),
                     )
 
                     if (!prepared && !failed) {
@@ -996,25 +991,6 @@ private fun ReelPreviewDialog(url: String, onDismiss: () -> Unit) {
                             style = MaterialTheme.typography.labelMedium,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 14.dp),
-                        )
-                    }
-
-                    // شريط رفيع ينفد مع مدة اللمحة.
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .height(2.dp)
-                            .background(Color.White.copy(alpha = 0.14f)),
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    scaleX = remaining.value
-                                    transformOrigin = TransformOrigin(0f, 0.5f)
-                                }
-                                .background(Accent.copy(alpha = 0.9f)),
                         )
                     }
                 }

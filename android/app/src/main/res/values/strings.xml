@@ -50,7 +50,7 @@
     <string name="reel_view">View reel</string>
     <string name="reel_preview_unavailable">The reel video is not in Cloudflare yet</string>
     <string name="reel_preview_failed">Could not load the video</string>
-    <string name="reel_preview_hint">Tap to close</string>
+    <string name="reel_preview_hint">Tap outside to close</string>
     <string name="reel_no_date">Not scheduled</string>
     <string name="reel_countdown">in %1$s</string>
     <string name="reel_live_title">Firebase live</string>
