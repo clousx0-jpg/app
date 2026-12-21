@@ -54,12 +54,9 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -460,6 +457,17 @@ fun ReelsRoute(
         GridPullGuard(gridState, pullGuardThreshold)
     }
 
+    // نفس معاينة "View reel": تُفتح من زر الخانة أو من قائمة الإعدادات.
+    val openPreview: (SavedItem) -> Unit = { target ->
+        val link = viewModel.previewUrl(target)
+        if (link == null || !target.isArchived()) {
+            toast(context, context.getString(R.string.reel_preview_unavailable))
+        } else {
+            sheetFor = null
+            previewLink = link
+        }
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -568,6 +576,7 @@ fun ReelsRoute(
                                 }
                             },
                             onRefresh = { viewModel.refresh(item) },
+                            onPreview = { openPreview(item) },
                         )
                     }
                 }
@@ -595,15 +604,7 @@ fun ReelsRoute(
             download = downloads[target.id],
             publishing = target.id in publishing,
             onDismiss = { sheetFor = null },
-            onPreview = {
-                val link = viewModel.previewUrl(target)
-                if (link == null || !target.isArchived()) {
-                    toast(context, context.getString(R.string.reel_preview_unavailable))
-                } else {
-                    sheetFor = null
-                    previewLink = link
-                }
-            },
+            onPreview = { openPreview(target) },
             onDownload = {
                 sheetFor = null
                 viewModel.download(target)
@@ -1147,6 +1148,8 @@ private fun ReelCell(
     onClick: () -> Unit,
     onOpenSettings: () -> Unit,
     onRefresh: () -> Unit,
+    // زر معاينة الفيديو في زاوية الخانة: نفس "View reel".
+    onPreview: () -> Unit = {},
 ) {
     // الغلاف يُقرأ أولاً من الكاش بشكل متزامن، فالخانة التي تعود إلى الشاشة
     // بعد تمرير ترسم صورتها في أول إطار بدل أن تعيد تنزيلها من الشبكة.
@@ -1372,17 +1375,16 @@ private fun ReelCell(
             if (item.registered) {
                 Box(
                     modifier = Modifier
-                        .size(19.dp)
+                        .size(21.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f)),
+                        .background(Color.Black.copy(alpha = 0.5f))
+                        .clickable(
+                            onClickLabel = stringResource(R.string.reel_view),
+                            onClick = onPreview,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Check,
-                        contentDescription = stringResource(R.string.reels_registered),
-                        tint = Accent,
-                        modifier = Modifier.size(12.dp),
-                    )
+                    ReelGlyph(color = Color.White, modifier = Modifier.size(12.dp))
                 }
             }
 
@@ -2326,6 +2328,7 @@ private fun DragPreview(
             onClick = {},
             onOpenSettings = {},
             onRefresh = {},
+            onPreview = {},
         )
     }
 }
