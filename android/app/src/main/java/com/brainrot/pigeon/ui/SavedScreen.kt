@@ -577,7 +577,8 @@ fun ReelsRoute(
                             onDragCancel = { drag = null },
                             onClick = {
                                 if (System.currentTimeMillis() - lastDragEnd > 300L) {
-                                    openReel(context, item)
+                                    // ضغطة على الريل في القريد: عرض الفيديو من قاعدة البيانات.
+                                    openPreview(item)
                                 }
                             },
                             onOpenSettings = {
@@ -587,7 +588,7 @@ fun ReelsRoute(
                                 }
                             },
                             onRefresh = { viewModel.refresh(item) },
-                            onPreview = { openPreview(item) },
+                            onOpenExternal = { openReel(context, item) },
                         )
                     }
                 }
@@ -1159,8 +1160,8 @@ private fun ReelCell(
     onClick: () -> Unit,
     onOpenSettings: () -> Unit,
     onRefresh: () -> Unit,
-    // زر معاينة الفيديو في زاوية الخانة: نفس "View reel".
-    onPreview: () -> Unit = {},
+    // زر صغير في زاوية الخانة: يفتح الفيديو في منصته (انستا/تيكتوك).
+    onOpenExternal: () -> Unit = {},
 ) {
     // الغلاف يُقرأ أولاً من الكاش بشكل متزامن، فالخانة التي تعود إلى الشاشة
     // بعد تمرير ترسم صورتها في أول إطار بدل أن تعيد تنزيلها من الشبكة.
@@ -1391,7 +1392,7 @@ private fun ReelCell(
                         .background(Color.Black.copy(alpha = 0.5f))
                         .clickable(
                             onClickLabel = stringResource(R.string.reel_view),
-                            onClick = onPreview,
+                            onClick = onOpenExternal,
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -2344,7 +2345,7 @@ private fun DragPreview(
             onClick = {},
             onOpenSettings = {},
             onRefresh = {},
-            onPreview = {},
+            onOpenExternal = {},
         )
     }
 }

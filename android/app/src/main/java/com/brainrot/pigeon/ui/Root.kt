@@ -10,9 +10,12 @@ import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import com.brainrot.pigeon.AppContainer
 import com.brainrot.pigeon.ui.theme.Background
 import kotlinx.coroutines.launch
@@ -63,6 +66,8 @@ fun PigeonRoot(
         scope.launch { pagerState.animateScrollToPage(PROFILE_PAGE) }
     }
 
+    // ثابت LTR بغض النظر عن لغة الجهاز: لا نسمح بانعكاس الواجهة إلى RTL.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Box(
         Modifier
             .fillMaxSize()
@@ -93,5 +98,6 @@ fun PigeonRoot(
                 )
             }
         }
+    }
     }
 }
