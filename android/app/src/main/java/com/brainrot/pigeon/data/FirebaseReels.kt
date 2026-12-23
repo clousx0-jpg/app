@@ -1,7 +1,6 @@
 package com.brainrot.pigeon.data
 
 import android.util.Log
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -25,32 +24,32 @@ private const val STREAM_RETRY_MS = 2_000L
 private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
 /**
- * قائمة الريلز المجدولة في Firebase Realtime Database عبر REST مباشرة،
- * بدون SDK وبدون google-services.json: الشكل هو
- * `<db>/reels/<id>.json` بمفاتيح مسطّحة.
+ * قائمة الريلز المجدولة في مخزن الحالة على Cloudflare Worker (R2) عبر REST
+ * يشبه شكل Firebase: `<db>/reels/<id>.json` بمفاتيح مسطّحة.
+ *
+ * سبب الانتقال: قاعدة Firebase صارت ترفض الطلبات بلا مصادقة (401)، فكانت
+ * الجدولة لا تصل للخادم أبداً ولا ينشر الـWorker شيئاً. المخزن الآن داخل نفس
+ * الـWorker المجرب للفيديو، فلم يبق اعتماد على خدمة خارجية.
  *
  * كل السجلات تحمل [RemoteReel.registered] لتوضيح أنها مسجلة في التطبيق.
  */
 class FirebaseReels(
     private val client: OkHttpClient,
     databaseUrl: String,
+    private val token: String = "",
 ) {
 
     private val root = databaseUrl.trim().trimEnd('/')
     private val endpoint = "$root/reels"
     private val schedulesEndpoint = "$root/schedules"
 
-    // بث حيّ بلا مهلة قراءة: الاتصال يبقى مفتوحاً حتى يقطعه الخادم أو التطبيق.
-    private val streamClient: OkHttpClient by lazy {
-        client.newBuilder()
-            .readTimeout(0, TimeUnit.SECONDS)
-            .callTimeout(0, TimeUnit.SECONDS)
-            .build()
-    }
-
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+    }
+
+    private fun Request.Builder.withKey(): Request.Builder = apply {
+        if (token.isNotBlank()) header("X-Api-Key", token)
     }
 
     /**
@@ -62,7 +61,7 @@ class FirebaseReels(
         val body = json.encodeToString(RemoteReel.from(item)).toRequestBody(JSON_MEDIA)
 
         runCatching {
-            client.newCall(Request.Builder().url(url).patch(body).build()).execute().use { response ->
+            client.newCall(Request.Builder().url(url).withKey().patch(body).build()).execute().use { response ->
                 if (!response.isSuccessful) {
                     Log.w(LOG_TAG, "upload HTTP ${response.code}")
                 }
@@ -85,6 +84,7 @@ class FirebaseReels(
                     Request.Builder()
                         .url(url)
                         .header("Accept", "application/json")
+                        .withKey()
                         .build(),
                 ).execute().use { response ->
                     val body = response.body?.string().orEmpty()
@@ -104,7 +104,7 @@ class FirebaseReels(
         runCatching {
             val url = "$endpoint/$id/archive.json".toHttpUrlOrNull() ?: return@runCatching null
 
-            client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            client.newCall(Request.Builder().url(url).withKey().build()).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful || body.isBlank() || body.trim() == "null") {
                     return@use null
@@ -123,6 +123,7 @@ class FirebaseReels(
                 Request.Builder()
                     .url(url)
                     .header("Accept", "application/json")
+                    .withKey()
                     .build(),
             ).execute().use { response ->
                 val body = response.body?.string().orEmpty()
@@ -138,45 +139,31 @@ class FirebaseReels(
     }
 
     /**
-     * بث حيّ لعقدة القاعدة كاملة (Server-Sent Events): كل ما يكتبه الـWorker
-     * — نشر ريل، تغيّر حالته، أو حذفه بعد النشر — يصل هنا لحظياً بدل انتظار
-     * دورة مزامنة. لا ترجع الدالة أبداً، وتعيد الاتصال بعد أي انقطاع.
+     * متابعة حيّة للمخزن: نقرأ لقطة الحالة كل بضع ثوانٍ، وكل ما يكتبه الـWorker
+     * — نشر ريل، تغيّر حالته، أو حذفه بعد النشر — يستدعي [onChange] فيُعاد
+     * المزامنة فوراً. لا ترجع الدالة أبداً، وتواصل المحاولة بعد أي انقطاع.
      */
     suspend fun streamChanges(onChange: suspend () -> Unit) = withContext(Dispatchers.IO) {
         val url = "$root/.json"
+        var lastBody: String? = null
         while (currentCoroutineContext().isActive) {
             try {
                 val request = Request.Builder()
                     .url(url)
-                    .header("Accept", "text/event-stream")
+                    .header("Accept", "application/json")
+                    .withKey()
                     .build()
 
-                streamClient.newCall(request).execute().use { response ->
-                    val body = response.body
-                    if (!response.isSuccessful || body == null) {
-                        error("live stream HTTP ${response.code}")
-                    }
-
-                    val source = body.source()
-                    var event = ""
-                    while (currentCoroutineContext().isActive) {
-                        // readUtf8Line يرمي عند قطع الخادم للاتصال، فنعيد الفتح.
-                        val line = source.readUtf8Line() ?: break
-                        when {
-                            line.startsWith("event:") ->
-                                event = line.removePrefix("event:").trim()
-
-                            line.startsWith("data:") -> {
-                                // keep-alive لا يحمل تغييراً، وput/patch يحملان.
-                                if (event == "put" || event == "patch") onChange()
-                            }
-                        }
-                    }
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) error("live poll HTTP ${response.code}")
+                    val body = response.body?.string().orEmpty()
+                    if (lastBody != null && body != lastBody) onChange()
+                    lastBody = body
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                Log.w(LOG_TAG, "live stream lost: ${error.message}")
+                Log.w(LOG_TAG, "live poll lost: ${error.message}")
             }
 
             if (currentCoroutineContext().isActive) delay(STREAM_RETRY_MS)

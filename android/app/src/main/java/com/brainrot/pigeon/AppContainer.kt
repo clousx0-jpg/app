@@ -34,7 +34,11 @@ class AppContainer(context: Context) {
     private val workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val settings = SettingsRepository(appContext)
-    val reels = FirebaseReels(httpClient, BuildConfig.DEFAULT_FIREBASE_DB)
+    val reels = FirebaseReels(
+        httpClient,
+        BuildConfig.DEFAULT_FIREBASE_DB,
+        BuildConfig.DEFAULT_ARCHIVE_TOKEN,
+    )
     val thumbnails = ReelThumbnails(httpClient)
     // أرشيف الريلز على Cloudflare (Worker + R2): طلب الأرشفة والتحميل للجهاز.
     val archive = ReelArchive(

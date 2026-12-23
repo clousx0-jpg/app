@@ -20,12 +20,18 @@ R2، ويحدّث حالة المعالجة والتقدّم في Firebase Realt
     POST /schedules/order      {"ids": [..]} -> يوزّع المواعيد حسب ترتيب الشبكة
     POST /publish-now          {"id"} -> ينشر الريل الآن (يتجاهل الموعد) ثم يحذف وينظّف
     GET|POST /publish          تشغيل المجدول فوراً (احتياط للـcron)
+    GET|PATCH /db/<path>       مخزن الحالة (R2) الذي يستعمله التطبيق بدل Firebase
+
+مخزن الحالة: مستند JSON واحد في R2 (`state/db.json`) بدل Firebase RTDB،
+لأن قاعدة Firebase صارت ترفض الطلبات بلا مصادقة (401). الكتابة مشروطة
+بـETag (onlyIf) فتبقى حماية التداخل بين تشغيلين كما هي.
 
 كل الطلبات تُرفض إذا لم يكن `API_TOKEN` مضبوطاً في الأسرار، ولم يكن الترويسة
 `X-Api-Key` مطابقة، ما عدا `/media/<id>` و`/health`.
 """
 
 import asyncio
+import hashlib
 import json
 import re
 import time
@@ -472,100 +478,225 @@ async def _object_exists(env, key):
 
 
 # --------------------------------------------------------------------------
-# Firebase
+# مخزن الحالة: مستند JSON واحد في R2 (بدل Firebase RTDB)
 # --------------------------------------------------------------------------
+# قاعدة Firebase صارت ترفض الطلبات بلا مصادقة (401 Permission denied)، فكان
+# الـcron يقرأ جدول مواعيد فارغاً ولا ينشر شيئاً، و"انشر الآن" يردّ "لا يوجد
+# موعد على السيرفر" مع أن الفيديو موجود في R2. صار كل شيء يُحفظ في مخزن R2
+# داخل نفس الـWorker: `state/db.json`، والكتابة مشروطة بـETag (onlyIf) مثل
+# `if-match` في Firebase بالضبط، فتبقى حماية التداخل كما هي.
+
+STATE_KEY = "state/db.json"
+_STORE_ENV = None
+
+
+def _bind_store(env):
+    global _STORE_ENV
+    _STORE_ENV = env
+
+
+def _state_parts(path):
+    """يحوّل مساراً بأسلوب Firebase (`reels/x/archive.json` أو `schedules.json`)
+    إلى قائمة مفاتيح داخل مستند الحالة."""
+    parts = [part for part in str(path or "").strip("/").split("/") if part]
+    if parts and parts[-1].endswith(".json"):
+        name = parts[-1][: -len(".json")]
+        if name:
+            parts[-1] = name
+        else:
+            parts.pop()
+    return parts
+
+
+async def _store_load():
+    """يقرأ مستند الحالة مع ETag الخاص به (للقراءة المشروطة)."""
+    env = _STORE_ENV
+    if env is None:
+        return {}, None
+    try:
+        obj = await env.FILES.get(STATE_KEY)
+    except Exception:  # noqa: BLE001
+        return {}, None
+    if obj is None:
+        return {}, None
+    try:
+        raw = _as_bytes(await obj.arrayBuffer()).decode("utf-8")
+        doc = json.loads(raw) if raw.strip() else {}
+    except Exception:  # noqa: BLE001
+        doc = {}
+    if not isinstance(doc, dict):
+        doc = {}
+    try:
+        etag = _clean(obj.etag) or None
+    except Exception:  # noqa: BLE001
+        etag = None
+    return doc, etag
+
+
+async def _store_save(doc, etag):
+    """يكتب المستند فقط إن لم يتغيّر منذ قراءته (onlyIf etagMatches)."""
+    env = _STORE_ENV
+    if env is None:
+        return False
+    body = json.dumps(doc, ensure_ascii=False)
+    options = {
+        "onlyIf": {"etagMatches": etag} if etag else {"etagDoesNotMatch": "*"},
+        "httpMetadata": {"contentType": "application/json; charset=utf-8"},
+    }
+    try:
+        result = await env.FILES.put(STATE_KEY, body, options)
+    except Exception:  # noqa: BLE001
+        try:
+            result = await env.FILES.put(STATE_KEY, body)
+        except Exception:  # noqa: BLE001
+            return False
+    return result is not None
+
+
+async def _store_mutate(mutator):
+    """قراءة ثم تعديل ثم كتابة مشروطة، مع إعادة المحاولة عند تصادم الكتابة."""
+    for _ in range(8):
+        doc, etag = await _store_load()
+        if mutator(doc) is False:
+            return False
+        if await _store_save(doc, etag):
+            return True
+        await asyncio.sleep(0.03)
+    return False
+
+
+def _get_at(doc, parts):
+    node = doc
+    for part in parts:
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    return node
+
+
+def _put_at(doc, parts, value):
+    if not parts:
+        if isinstance(value, dict):
+            doc.clear()
+            doc.update(value)
+        return
+    node = doc
+    for part in parts[:-1]:
+        child = node.get(part)
+        if not isinstance(child, dict):
+            child = {}
+            node[part] = child
+        node = child
+    if value is None:
+        node.pop(parts[-1], None)
+    else:
+        node[parts[-1]] = value
+
+
+def _merge_node(base, patch):
+    """دمج جزئي مثل PATCH في Firebase: القيمة null تحذف المفتاح."""
+    if not isinstance(base, dict) or not isinstance(patch, dict):
+        return patch
+    for key, value in patch.items():
+        if value is None:
+            base.pop(key, None)
+        elif isinstance(value, dict) and isinstance(base.get(key), dict):
+            _merge_node(base[key], value)
+        else:
+            base[key] = value
+    return base
+
+
+def _patch_at(doc, parts, payload):
+    current = _get_at(doc, parts)
+    if isinstance(current, dict) and isinstance(payload, dict):
+        _merge_node(current, payload)
+    else:
+        _put_at(doc, parts, payload)
+    return _get_at(doc, parts)
+
+
+def _stamp_of(value):
+    """بصمة عقدة واحدة: تغيّر أي عقدة أخرى لا يُبطل حجز خطوة هذه العقدة."""
+    if value is None:
+        return "0"
+    raw = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
 async def _firebase_put(base, path, payload):
-    body = json.dumps(payload, ensure_ascii=False)
-    response = await _fetch(
-        f"{base.rstrip('/')}/{path.lstrip('/')}",
-        method="PUT",
-        headers={"content-type": "application/json; charset=utf-8"},
-        body=body,
-    )
-    return int(response.status)
+    parts = _state_parts(path)
+
+    def apply(doc):
+        _put_at(doc, parts, payload)
+
+    return 200 if await _store_mutate(apply) else 500
 
 
 async def _firebase_patch(base, path, payload):
     """تحديث جزئي: لا يمسح حقول الموعد التي لم نرسلها (مثل at/timezone)."""
-    body = json.dumps(payload, ensure_ascii=False)
-    response = await _fetch(
-        f"{base.rstrip('/')}/{path.lstrip('/')}",
-        method="PATCH",
-        headers={"content-type": "application/json; charset=utf-8"},
-        body=body,
-    )
-    return int(response.status)
+    parts = _state_parts(path)
+
+    def apply(doc):
+        _patch_at(doc, parts, payload)
+
+    return 200 if await _store_mutate(apply) else 500
 
 
 async def _firebase_get(base, path):
-    response = await _fetch(
-        f"{base.rstrip('/')}/{path.lstrip('/')}",
-        headers={"accept": "application/json"},
-    )
-    if int(response.status) != 200:
-        return None
-    text = await response.text()
-    if not text or text == "null":
-        return None
-    return json.loads(text)
+    doc, _etag = await _store_load()
+    return _get_at(doc, _state_parts(path))
 
 
 async def _firebase_read(base, path):
-    """يقرأ السجل مع بصمته (ETag): بها نمنع أي كتابة متداخلة على نفس الموعد."""
-    response = await _fetch(
-        f"{base.rstrip('/')}/{path.lstrip('/')}",
-        headers={"accept": "application/json", "x-firebase-etag": "true"},
-    )
-    etag = None
-    try:
-        etag = _clean(response.headers.get("etag")) or None
-    except Exception:  # noqa: BLE001 - استجابة بلا ترويسات
-        etag = None
-    if int(response.status) != 200:
-        return None, etag
-    text = await response.text()
-    if not text or text == "null":
-        return None, etag
-    try:
-        return json.loads(text), etag
-    except Exception:  # noqa: BLE001
-        return None, etag
+    """يقرأ السجل مع بصمته: بها نمنع أي كتابة متداخلة على نفس الموعد."""
+    doc, _etag = await _store_load()
+    value = _get_at(doc, _state_parts(path))
+    if value is None:
+        return None, None
+    return value, _stamp_of(value)
 
 
 async def _firebase_compare_write(base, path, etag, current, payload):
-    """كتابة مشروطة: تنجح فقط إن لم يتغيّر السجل منذ قراءته (412 يعني سبقنا أحد).
-
-    Firebase RTDB يرفض ترويسة `if-match` على PATCH (يرد 400: "The 'if-match'
-    header is not supported with GET, PATCH or POST requests")، ويقبلها على PUT
-    فقط. لذلك ندمج الحقول الجديدة فوق السجل الذي قرأناه ثم نكتبه بـPUT، وبما
-    أن `if-match` يضمن أن السجل لم يتغيّر بين القراءة والكتابة فالدمج آمن.
-    """
+    """كتابة مشروطة: تنجح فقط إن لم يتغيّر السجل منذ قراءته (412 يعني سبقنا أحد)."""
     if not etag:
         return 0
-    body = dict(current) if isinstance(current, dict) else {}
-    body.update(payload)
-    response = await _fetch(
-        f"{base.rstrip('/')}/{path.lstrip('/')}",
-        method="PUT",
-        headers={
-            "content-type": "application/json; charset=utf-8",
-            "if-match": etag,
-        },
-        body=json.dumps(body, ensure_ascii=False),
-    )
-    return int(response.status)
+    parts = _state_parts(path)
+    result = {"code": 412}
+
+    def apply(doc):
+        live = _get_at(doc, parts)
+        if _stamp_of(live) != etag:
+            return False
+        body = dict(live) if isinstance(live, dict) else {}
+        if isinstance(current, dict):
+            body = dict(current)
+        body.update(payload or {})
+        _put_at(doc, parts, body)
+        result["code"] = 200
+        return True
+
+    await _store_mutate(apply)
+    return result["code"]
 
 
 async def _firebase_delete(base, path):
-    """حذف عقدة كاملة من Firebase (DELETE)."""
-    response = await _fetch(
-        f"{base.rstrip('/')}/{path.lstrip('/')}",
-        method="DELETE",
-        headers={"accept": "application/json"},
-    )
-    return int(response.status)
+    """حذف عقدة كاملة من المخزن."""
+    parts = _state_parts(path)
+
+    def apply(doc):
+        node = doc
+        for part in parts[:-1]:
+            if not isinstance(node, dict) or part not in node:
+                return False
+            node = node[part]
+        if isinstance(node, dict) and parts and parts[-1] in node:
+            node.pop(parts[-1], None)
+            return True
+        return False
+
+    await _store_mutate(apply)
+    return 200
 
 
 # --------------------------------------------------------------------------
@@ -1116,6 +1247,7 @@ class Default(WorkerEntrypoint):
         return provided == expected
 
     async def fetch(self, request):
+        _bind_store(self.env)
         method = _clean(request.method, "GET").upper()
         path = _path_of(str(request.url))
         parts = [part for part in path.split("/") if part]
@@ -1125,7 +1257,7 @@ class Default(WorkerEntrypoint):
                 {
                     "ok": True,
                     "service": "pigeon-reels",
-                    "version": 13,
+                    "version": 14,
                     "routes": [
                         "POST /reels",
                         "GET /reels/<id>",
@@ -1138,6 +1270,7 @@ class Default(WorkerEntrypoint):
                         "POST /schedules",
                         "POST /schedules/order",
                         "POST /publish-now",
+                        "GET|PATCH /db/<path>",
                     ],
                     "sources": ["instagram", "tiktok"],
                     "publishing": "instagram graph api (server countdown)",
@@ -1158,6 +1291,11 @@ class Default(WorkerEntrypoint):
 
         if not self._authorized(request):
             return _error("unauthorized", 401)
+
+        # مخزن الحالة بأسلوب REST يشبه Firebase: التطبيق يقرأ ويكتب هنا بدل
+        # قاعدة Firebase التي صارت ترفض الطلبات بلا مصادقة.
+        if parts[0] == "db":
+            return await self._serve_state(request, method, parts[1:])
 
         if parts[0] == "reels" and len(parts) == 1 and method == "POST":
             return await self._start(request)
@@ -1214,6 +1352,44 @@ class Default(WorkerEntrypoint):
             )
 
         return _error("not found", 404)
+
+    async def _serve_state(self, request, method, rest):
+        """واجهة مخزن الحالة التي يستعملها التطبيق بدل Firebase.
+
+        - `GET /db/<path>.json`: قراءة عقدة (`null` إن كانت غائبة).
+        - `PATCH /db/reels/<id>.json`: حفظ/تحديث سجل ريل (دمج جزئي).
+        """
+        target = _state_parts("/" + "/".join(rest))
+
+        if method == "GET":
+            doc, _etag = await _store_load()
+            value = _get_at(doc, target)
+            return Response(
+                json.dumps(value, ensure_ascii=False),
+                status=200,
+                headers={
+                    "content-type": "application/json; charset=utf-8",
+                    "cache-control": "no-store",
+                    "access-control-allow-origin": "*",
+                },
+            )
+
+        if method == "PATCH" and target and target[0] == "reels":
+            try:
+                payload = json.loads(await request.text())
+            except Exception:
+                return _error("invalid json body")
+            if not isinstance(payload, dict):
+                return _error("invalid json body")
+
+            def apply(doc):
+                _patch_at(doc, target, payload)
+
+            if not await _store_mutate(apply):
+                return _error("could not save the record", 503)
+            return _json({"ok": True})
+
+        return _error("method not allowed", 405)
 
     async def _start(self, request):
         try:
@@ -1463,7 +1639,8 @@ class Default(WorkerEntrypoint):
     # ----------------------------------------------------------------------
 
     async def scheduled(self, controller, env, ctx):
-        """يُستدعى من cron في wrangler.jsonc كل 5 دقائق."""
+        """يُستدعى من cron في wrangler.jsonc كل دقيقة."""
+        _bind_store(env)
         try:
             summary = await self._publish_due()
         except Exception as exc:  # noqa: BLE001 - لا نُفشل الـcron كله
