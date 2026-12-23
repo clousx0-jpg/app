@@ -1639,8 +1639,12 @@ class Default(WorkerEntrypoint):
     # ----------------------------------------------------------------------
 
     async def scheduled(self, controller, env, ctx):
-        """يُستدعى من cron في wrangler.jsonc كل دقيقة."""
-        _bind_store(env)
+        """يُستدعى من cron في wrangler.jsonc كل دقيقة.
+
+        معامل `env` يصل None في Cloudflare Python Workers، فيجب أخذ التغليفات
+        من `self.env`. بدون هذا كان الـcron يقرأ مخزناً فارغاً ولا ينشر شيئاً.
+        """
+        _bind_store(getattr(self, "env", None) or env)
         try:
             summary = await self._publish_due()
         except Exception as exc:  # noqa: BLE001 - لا نُفشل الـcron كله
