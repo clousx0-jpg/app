@@ -2712,6 +2712,12 @@ class Default(WorkerEntrypoint):
                 db, path, current, "the archived file is still in R2 after delete"
             )
 
+        # غلاف R2 إضافي: نزيله مع الفيديو حتى لا يبقى أثر للريل في التخزين.
+        try:
+            await self.env.FILES.delete(self._thumb_key(schedule_id))
+        except Exception:  # noqa: BLE001 - الغلاف تحسين، لا يُفشل التنظيف
+            pass
+
         await _firebase_patch(
             db,
             path,
