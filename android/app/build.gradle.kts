@@ -67,14 +67,11 @@ android {
             "DEFAULT_ARCHIVE_TOKEN",
             "\"${configValue("pigeon.archiveToken", "")}\""
         )
-        // مخزن الريلز المجدولة على Cloudflare Worker (R2) — قراءة/كتابة REST.
-        // كان Firebase Realtime Database، لكنه صار يرفض الطلبات بلا مصادقة
-        // (401 Permission denied) فتوقّف النشر المجدول. المخزن الآن في نفس
-        // الـWorker الذي يخزّن الفيديو، فلا يعتمد على خدمة خارجية.
+        // قاعدة بيانات الريلز المجدولة (Firebase Realtime Database) — قراءة/كتابة REST.
         buildConfigField(
             "String",
             "DEFAULT_FIREBASE_DB",
-            "\"${configValue("pigeon.firebaseDb", "https://brainrot-pigeon-reels.brainrotpigeon.workers.dev/db")}\""
+            "\"${configValue("pigeon.firebaseDb", "https://brainrotpigeon67-default-rtdb.europe-west1.firebasedatabase.app")}\""
         )
     }
 

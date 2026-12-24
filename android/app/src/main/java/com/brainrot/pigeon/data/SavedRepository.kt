@@ -25,7 +25,6 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private val SAVED_ITEMS_KEY = stringPreferencesKey("saved_items_json")
-private val STORE_MIGRATED_KEY = stringPreferencesKey("store_migrated_v2")
 private const val MAX_SAVED_ITEMS = 300
 private const val MAX_THUMBNAIL_LOOKUPS = 300
 private const val THUMBNAIL_LOOKUPS_PARALLEL = 4
@@ -365,13 +364,8 @@ class SavedRepository(
         val remoteSchedules = remote.fetchSchedules().getOrDefault(emptyMap())
         val remoteIds = remoteItems.map { it.id }.toSet()
         var pending: List<SavedItem> = emptyList()
-        var migrate: List<SavedItem> = emptyList()
         var toArchive: List<SavedItem> = emptyList()
         val localBefore = readLocal()
-        // ترحيل لمرة واحدة من Firebase (المقفل الآن) إلى مخزن الـWorker.
-        val migrated = runCatching {
-            context.savedStore.data.first()[STORE_MIGRATED_KEY] == "true"
-        }.getOrDefault(false)
 
         // أي ريل في طور النشر/التنظيف/تم نشره يجب أن يبقى ظاهراً حتى نؤكد التنظيف.
         val activePublishIds = buildSet {
@@ -431,16 +425,6 @@ class SavedRepository(
                     it.id !in activePublishIds
             }
 
-            migrate = if (migrated) {
-                emptyList()
-            } else {
-                local.filter {
-                    (it.registered || (it.schedule?.at ?: 0L) > 0L) &&
-                        SchedulePolicy.canScheduleUrl(it.url) &&
-                        it.id !in activePublishIds
-                }
-            }
-
             // LinkedHashMap: سجلات Firebase أولاً ثم ما هو محلي فقط.
             val merged = LinkedHashMap<String, SavedItem>()
             liveRemote.forEach { item ->
@@ -475,10 +459,7 @@ class SavedRepository(
                 if (watched) cleanupWatchIds += item.id
                 // مسجّل في الخادم ثم غاب منه = حُذف بعد النشر/يدوياً: يُمحى من الجهاز،
                 // إلا ريلز النشر/التنظيف التي نُبقيها ظاهرة حتى تأكيد التنظيف.
-                // قبل الترحيل لا نحذف شيئاً: المخزن الجديد فارغ والتغيير لم يكتمل.
-                if (migrated && item.registered && item.id !in remoteIds && !watched) {
-                    return@forEach
-                }
+                if (item.registered && item.id !in remoteIds && !watched) return@forEach
                 val existing = merged[item.id]
                 if (existing == null) {
                     merged[item.id] = item.copy(
@@ -521,29 +502,7 @@ class SavedRepository(
             }
         }
 
-        val migratedIds = migrate.mapTo(HashSet<String>()) { it.id }
-        if (!migrated) {
-            var allOk = true
-            migrate.forEach { item ->
-                if (!uploadWithRetry(item)) {
-                    allOk = false
-                    return@forEach
-                }
-                markRegistered(item.id)
-                val at = item.schedule?.at ?: 0L
-                if (at > 0L) {
-                    val now = System.currentTimeMillis()
-                    // موعد مضى أثناء تعطّل النشر: نجدوله لأقرب دقيقة قادمة ليلتقطه
-                    // الـcron بدل أن يبقى عالقاً.
-                    val target = if (at > now + 60_000L) at else now + 120_000L
-                    pushSchedule(item.id, target)
-                }
-            }
-            if (allOk) markStoreMigrated()
-        }
-
         pending.forEach { item ->
-            if (item.id in migratedIds) return@forEach
             register(item)
             // لا نرفع موعداً مضى: إعادة رفعه بعد الحذف تجعل الـWorker ينشر الريل ثانية.
             item.schedule?.future()?.let { pushSchedule(item.id, it.at) }
@@ -835,10 +794,6 @@ class SavedRepository(
             }
             prefs[SAVED_ITEMS_KEY] = json.encodeToString(next)
         }
-    }
-
-    private suspend fun markStoreMigrated() {
-        context.savedStore.edit { prefs -> prefs[STORE_MIGRATED_KEY] = "true" }
     }
 
     private suspend fun readLocal(): List<SavedItem> =

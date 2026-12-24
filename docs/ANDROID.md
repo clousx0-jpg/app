@@ -179,17 +179,10 @@ Settings → Secrets and variables → Actions:
 
 ```
 PATCH <db>/reels/<id>.json      # رفع/تحديث سجل (لا يمسح حالة الأرشيف)
-GET   <db>/reels/.json          # كل الريلز (null = فاضية)
-GET   <db>/schedules/.json      # كل المواعيد
-GET   <db>/.json                # لقطة المخزن كاملة (تُقرأ دورياً للمتابعة الحية)
+GET   <db>/reels.json           # كل الريلز (null = فاضية)
+PATCH <db>/schedules/<id>.json  # موعد النشر (منفصل عن سجل الريل)
+GET   <db>/schedules.json       # كل المواعيد
 ```
-
-`<db>` الآن هو مخزن الحالة في Cloudflare Worker: `https://brainrot-pigeon-reels.brainrotpigeon.workers.dev/db`
-(مستند `state/db.json` في R2). كان Firebase RTDB، لكنه صار يرفض الطلبات بلا
-مصادقة (401) فتوقّف النشر المجدول؛ المخزن الجديد داخل نفس الـWorker الذي يخزّن
-الفيديو فلا يعتمد على خدمة خارجية. عند أول مزامنة بعد التحديث يرفع التطبيق
-الريلز المحفوظة محلياً ومواعيدها إلى المخزن، وأي موعد مضى يُجدول لأقرب دقيقة
-قادمة لينشره الـcron.
 
 ```json
 {
@@ -232,10 +225,10 @@ GET   <db>/.json                # لقطة المخزن كاملة (تُقرأ �
   القائمة ومن `reels/<id>` و`schedules/<id>` في نفس المزامنة.
 - التطبيق لا يرفع موعداً مضى أبداً (`.future()` في `SavedRepository`) حتى لا
   يعيد الـWorker نشر ريل نُشر وانحذف سجله.
-- عنوان المخزن: `BuildConfig.DEFAULT_FIREBASE_DB` (يشير الآن إلى `/db` في Worker)
-  ويمكن تجاوزه بـ `pigeon.firebaseDb` في `local.properties` وقت البناء فقط.
-  من أول مزامنة بعد التحديث يُرحّل التطبيق الريلز المحفوظة محلياً ومواعيدها إلى
-  المخزن الجديد؛ أي موعد مضى يُجدول لأقرب دقيقة قادمة لينشره الـcron.
+- القاعدة تقبل قراءة/كتابة بدون مصادقة حالياً (تحقق منها بـ curl). إذا شُدّدت
+  القواعد لاحقاً لازم إضافة توكن/مصادقة في `FirebaseReels`.
+- عنوان القاعدة: `BuildConfig.DEFAULT_FIREBASE_DB` ويمكن تجاوزه بـ
+  `pigeon.firebaseDb` في `local.properties` وقت البناء فقط.
 
 ## 7. API البروفايل (مساران + سبب فشل ظاهر)
 
