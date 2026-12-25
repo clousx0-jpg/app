@@ -305,12 +305,18 @@ async def main():
             return self._payload
 
     STATE["db"]["reels"] = {"reel-6": {"url": "https://instagram.com/reel/now"}}
+    other_at = now + 5 * 3600 * 1000  # ريل آخر موعده بعد 5 ساعات
     STATE["db"]["schedules"] = {
         "reel-6": {
             "at": now + 10 * 24 * 3600 * 1000,  # موعد بعيد: النشر اليدوي يتجاهله
             "state": "scheduled",
             "timezone": "Africa/Algiers",
-        }
+        },
+        "reel-other": {
+            "at": other_at,
+            "state": "scheduled",
+            "timezone": "Africa/Algiers",
+        },
     }
     STATE["objects"]["reels/reel-6.mp4"] = b"now-bytes"
     STATE["publishes"] = 0
@@ -325,7 +331,12 @@ async def main():
     assert "reels/reel-6.mp4" not in STATE["objects"], (
         "the archived file must be deleted after publishing"
     )
-    assert not STATE["db"].get("reels") and not STATE["db"].get("schedules")
+    assert "reel-6" not in STATE["db"].get("schedules", {})
+    # النشر اليدوي لا يزحزح أي ريل آخر: يبقى متمسكاً بموعده الأصلي.
+    other = STATE["db"].get("schedules", {}).get("reel-other", {})
+    assert other.get("at") == other_at, "publish-now moved another reel's schedule"
+    assert other.get("state") == "scheduled"
+    assert STATE["db"].get("reels", {}).get("reel-other") is None
 
     # ترتيب الشبكة: المواعيد نفسها تتبادل بين الريلز حسب مكان السحب.
     day = 24 * 3600 * 1000
