@@ -41,11 +41,15 @@ class ScheduleSlotsTest {
     }
 
     @Test
-    fun instagramReelsAndPostsAreSchedulable() {
+    fun instagramReelsAndTvAreSchedulable() {
         assertTrue(SchedulePolicy.canScheduleUrl("https://www.instagram.com/reel/ABC123/"))
         assertTrue(SchedulePolicy.canScheduleUrl("https://instagram.com/reels/ABC123/"))
-        assertTrue(SchedulePolicy.canScheduleUrl("https://www.instagram.com/p/ABC123/"))
         assertTrue(SchedulePolicy.canScheduleUrl("https://www.instagram.com/tv/ABC123/"))
+    }
+
+    @Test
+    fun instagramPostsAreRejectedLikeTheShareUi() {
+        assertFalse(SchedulePolicy.canScheduleUrl("https://www.instagram.com/p/ABC123/"))
     }
 
     @Test
@@ -97,6 +101,91 @@ class ScheduleSlotsTest {
         assertFalse(SchedulePolicy.canScheduleUrl(null))
         assertFalse(SchedulePolicy.canScheduleUrl("https://example.com/video/123"))
         assertFalse(SchedulePolicy.canSchedule(localFile()))
+    }
+
+    @Test
+    fun scheduleNeedsServerMinimumLead() {
+        val now = 1_000_000L
+        assertFalse(ScheduleSlots.isValidFuture(now + ScheduleSlots.MIN_LEAD_MS, now))
+        assertTrue(ScheduleSlots.isValidFuture(now + ScheduleSlots.MIN_LEAD_MS + 1, now))
+    }
+
+    @Test
+    fun newerRescheduleClearsOldFailureAndPublishProof() {
+        val old = PublishSchedule(
+            at = 10L,
+            state = ScheduleSlots.STATE_FAILED,
+            error = "old",
+            stageAt = 100L,
+            publishedAt = 50L,
+            cleanupError = "clean",
+            cleanupActive = true,
+            cleanupR2Deleted = true,
+            cleanupRecordsPresent = false,
+        )
+        val fresh = PublishSchedule(
+            at = 20L,
+            state = ScheduleSlots.STATE_SCHEDULED,
+            stageAt = 200L,
+        )
+
+        val merged = mergeSchedules(fresh, old)!!
+
+        assertEquals(ScheduleSlots.STATE_SCHEDULED, merged.state)
+        assertEquals(20L, merged.at)
+        assertNull(merged.error)
+        assertNull(merged.cleanupError)
+        assertFalse(merged.cleanupActive)
+        assertFalse(merged.cleanupR2Deleted)
+        assertTrue(merged.cleanupRecordsPresent)
+        assertEquals(0L, merged.publishedAt)
+        assertEquals(200L, merged.stageAt)
+    }
+
+    @Test
+    fun olderSnapshotDoesNotUndoPublishing() {
+        val live = PublishSchedule(
+            at = 10L,
+            state = ScheduleSlots.STATE_PUBLISHING,
+            stageAt = 200L,
+        )
+        val stale = PublishSchedule(
+            at = 10L,
+            state = ScheduleSlots.STATE_PREPARED,
+            stageAt = 100L,
+        )
+
+        val merged = mergeSchedules(stale, live)!!
+
+        assertEquals(ScheduleSlots.STATE_PUBLISHING, merged.state)
+    }
+
+    @Test
+    fun publishedReelCannotBeReorderedOrPublishedAgain() {
+        val at = System.currentTimeMillis() + 24 * 3600 * 1000L
+        val published = PublishSchedule(
+            at = at,
+            state = ScheduleSlots.STATE_PUBLISHED,
+            publishedAt = 1L,
+        )
+        val unverified = PublishSchedule(
+            at = at,
+            state = ScheduleSlots.STATE_UNVERIFIED,
+            publishedAt = 1L,
+        )
+
+        assertFalse(published.canEditSchedule)
+        assertFalse(published.canPublishNow)
+        assertFalse(unverified.canEditSchedule)
+        assertFalse(unverified.canPublishNow)
+        assertFalse(
+            SavedItem(
+                id = "x",
+                platform = "instagram",
+                url = "https://www.instagram.com/reel/ABC123/",
+                schedule = published,
+            ).canReorder(),
+        )
     }
 
     private fun link(code: String) = SavedItem(

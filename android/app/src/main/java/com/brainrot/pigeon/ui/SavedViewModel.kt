@@ -10,6 +10,7 @@ import com.brainrot.pigeon.data.SavedItem
 import com.brainrot.pigeon.data.SavedRepository
 import com.brainrot.pigeon.data.ScheduleSlots
 import com.brainrot.pigeon.data.ServerSchedule
+import com.brainrot.pigeon.data.canPublishNow
 import com.brainrot.pigeon.data.mergeSchedules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -312,13 +313,24 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
         val ids = orderedIds.filter { id ->
             val item = current[id] ?: return@filter false
             if (!item.canReorder()) return@filter false
-            // إذا وصلت لقطة الخادم، لا ندخل ريلاً غير موجود في جدول المواعيد
-            // على الخادم (قد يكون موعده محلياً فقط)، لأن الخادم سيرفض الطلب.
-            knownSchedules.isEmpty() || knownSchedules[id]?.at?.let { it > 0L } == true
+            // الترتيب يُرسل للخادم، فلازم يكون كل ريل موجوداً في لقطة الخادم
+            // وقابلاً لإعادة الجدولة هناك. ريل محلي فقط أو قيد النشر يُستبعد.
+            val server = knownSchedules[id] ?: return@filter false
+            server.at > 0L &&
+                server.state != ScheduleSlots.STATE_PUBLISHING &&
+                server.state != ScheduleSlots.STATE_VERIFYING &&
+                server.state != ScheduleSlots.STATE_CLEANING &&
+                server.state != ScheduleSlots.STATE_PUBLISHED &&
+                server.state != ScheduleSlots.STATE_UNVERIFIED &&
+                server.state != ScheduleSlots.STATE_FAILED
         }
         if (ids.size < 2) return
 
-        val times = ids.mapNotNull { id -> current[id]?.schedule?.at?.takeIf { it > 0L } }.sorted()
+        // المواعيد من لقطة الخادم نفسها (لا من النسخة المحلية) حتى يطابق ما
+        // سيرتبه الخادم تماماً.
+        val times = ids.mapNotNull { id ->
+            knownSchedules[id]?.at?.takeIf { it > 0L }
+        }.sorted()
         if (times.size != ids.size) return
 
         val next = ids.mapIndexed { index, id -> id to times[index] }.toMap()
@@ -345,7 +357,8 @@ class SavedViewModel(private val repository: SavedRepository) : ViewModel() {
      * تتابع النشر والتنظيف على نفس الخانة.
      */
     fun publishNow(item: SavedItem) {
-        if (item.schedule == null) return
+        val slot = item.schedule ?: return
+        if (!slot.canPublishNow) return
         if (item.id in _publishingIds.value) return
         _publishingIds.update { it + item.id }
 

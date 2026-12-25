@@ -68,7 +68,7 @@ fun ScheduleEditDialog(
     var pickingDate by remember { mutableStateOf(false) }
 
     val chosen = ScheduleSlots.at(date, timeState.hour, timeState.minute)
-    val valid = chosen > System.currentTimeMillis()
+    val valid = ScheduleSlots.isValidFuture(chosen)
     val scheme = MaterialTheme.colorScheme
 
     Dialog(onDismissRequest = onDismiss) {

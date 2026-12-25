@@ -51,6 +51,9 @@ class FirebaseReels(
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+        // حقول Boolean غير القابلة للـnull قد تصل null من سجلات كتبها الـWorker
+        // (Firebase قد يحفظ null بعد إعادة جدولة). نستخدم القيمة الافتراضية.
+        coerceInputValues = true
     }
 
     /**
@@ -165,6 +168,8 @@ class FirebaseReels(
                         when {
                             line.startsWith("event:") ->
                                 event = line.removePrefix("event:").trim()
+
+                            line.isEmpty() -> event = ""
 
                             line.startsWith("data:") -> {
                                 // keep-alive لا يحمل تغييراً، وput/patch يحملان.

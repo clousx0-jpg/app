@@ -49,6 +49,24 @@ val PublishSchedule.isPublishing: Boolean
         state == ScheduleSlots.STATE_VERIFYING ||
         state == ScheduleSlots.STATE_CLEANING
 
+/** الريل وصل حالة نهائية لا يعيدها الخادم تلقائياً. */
+val PublishSchedule.isFinal: Boolean
+    get() = state == ScheduleSlots.STATE_PUBLISHED ||
+        state == ScheduleSlots.STATE_FAILED ||
+        state == ScheduleSlots.STATE_UNVERIFIED
+
+/** يمكن تغيير موعده أو ترتيبه: ليس قيد النشر ولم يُنشر ولم يُعلَّق تأكيده. */
+val PublishSchedule.canEditSchedule: Boolean
+    get() = at > 0L && !isPublishing && !isPublished &&
+        state != ScheduleSlots.STATE_UNVERIFIED
+
+/**
+ * يمكن "النشر الآن": نفس شروط الخادم في `_publish_now` — ليس قيد النشر،
+ * ولم يُنشر من قبل، ولم يكن آخر نشر له غير مؤكد.
+ */
+val PublishSchedule.canPublishNow: Boolean
+    get() = canEditSchedule
+
 /** خطة الموعد التي تظهر في نافذة المشاركة. */
 sealed interface SchedulePlan {
     /** لا يوجد أي ريل مجدول بعد: المستخدم يختار الوقت ثم التاريخ. */
@@ -82,6 +100,9 @@ object ScheduleSlots {
     const val STATE_UNVERIFIED = "unverified"
     const val STATE_FAILED = "failed"
 
+    /** أدنى مهلة قبل الموعد: نفس حد الخادم (30 ثانية) حتى لا يُرفض الطلب. */
+    const val MIN_LEAD_MS = 30_000L
+
     private val zone: ZoneId = ZoneId.of(TIMEZONE)
 
     private val fullFormat =
@@ -98,6 +119,10 @@ object ScheduleSlots {
         ZonedDateTime.of(date, LocalTime.of(hour, minute), zone)
             .toInstant()
             .toEpochMilli()
+
+    /** موعد صالح للإرسال للخادم: مستقبل بمهلة 30 ثانية على الأقل. */
+    fun isValidFuture(at: Long, now: Long = System.currentTimeMillis()): Boolean =
+        at > now + MIN_LEAD_MS
 
     fun dateOf(epochMillis: Long): LocalDate =
         Instant.ofEpochMilli(epochMillis).atZone(zone).toLocalDate()
@@ -212,7 +237,11 @@ object SchedulePlanner {
         now: Long = System.currentTimeMillis(),
     ): LocalDate {
         val today = ScheduleSlots.dateOf(now)
-        return if (ScheduleSlots.at(today, hour, minute) > now) today else today.plusDays(1)
+        return if (ScheduleSlots.isValidFuture(ScheduleSlots.at(today, hour, minute), now)) {
+            today
+        } else {
+            today.plusDays(1)
+        }
     }
 }
 
@@ -222,8 +251,27 @@ object SchedulePlanner {
  */
 object SchedulePolicy {
 
+    // نفس قواعد الـWorker: ريل/ريلز/TV فقط، وكود من 5 إلى 40 خانة.
+    // بوستات /p/ والبروفايلات والأصوات تُرفض من واجهة المشاركة قبل هنا.
     private val instagramPost =
-        Regex("""^/(?:reel|reels|p|tv)/([A-Za-z0-9_-]{5,})""")
+        Regex("""^/(?:reel|reels|tv)/([A-Za-z0-9_-]{5,40})""")
+
+    // نفس المضيفات المقبولة في `_instagram_code` و`_tiktok_link` بالـWorker،
+    // فلا يُحفظ رابط يقبله التطبيق ثم يرفضه الخادم.
+    private val instagramHosts = setOf(
+        "instagram.com",
+        "www.instagram.com",
+        "m.instagram.com",
+        "instagr.am",
+        "www.instagr.am",
+    )
+    private val tiktokHosts = setOf(
+        "tiktok.com",
+        "www.tiktok.com",
+        "m.tiktok.com",
+        "vt.tiktok.com",
+        "vm.tiktok.com",
+    )
 
     fun canSchedule(item: SavedItem): Boolean = canScheduleUrl(item.url)
 
@@ -234,14 +282,12 @@ object SchedulePolicy {
         val host = uri.host?.lowercase(Locale.US) ?: return false
         val path = uri.path.orEmpty()
 
-        if (host == "instagram.com" || host.endsWith(".instagram.com") ||
-            host == "instagr.am" || host.endsWith(".instagr.am")
-        ) {
+        if (host in instagramHosts) {
             val code = instagramPost.find(path)?.groupValues?.getOrNull(1) ?: return false
             return !code.equals("audio", ignoreCase = true)
         }
 
-        if (host == "tiktok.com" || host.endsWith(".tiktok.com")) {
+        if (host in tiktokHosts) {
             if (host.startsWith("vm.") || host.startsWith("vt.")) return true
             if (path.startsWith("/t/")) return true
             if (path.contains("/video/")) return true
@@ -277,15 +323,14 @@ private fun scheduleRank(state: String): Int = when (state) {
 private fun scheduleStamp(schedule: PublishSchedule): Long =
     maxOf(schedule.stageAt, schedule.cleanupAt, schedule.publishedAt)
 
+private fun isRich(schedule: PublishSchedule): Boolean =
+    schedule.stageAt > 0L || schedule.cleanupAt > 0L || schedule.cleanupActive ||
+        schedule.cleanupR2Deleted || !schedule.cleanupRecordsPresent ||
+        !schedule.cleanupError.isNullOrBlank()
+
 fun mergeSchedules(incoming: PublishSchedule?, existing: PublishSchedule?): PublishSchedule? {
     if (existing == null) return incoming
     if (incoming == null) return existing
-    val incomingRich = incoming.stageAt > 0L || incoming.cleanupAt > 0L ||
-        incoming.cleanupActive || incoming.cleanupR2Deleted || !incoming.cleanupRecordsPresent ||
-        !incoming.cleanupError.isNullOrBlank()
-    val existingRich = existing.stageAt > 0L || existing.cleanupAt > 0L ||
-        existing.cleanupActive || existing.cleanupR2Deleted || !existing.cleanupRecordsPresent ||
-        !existing.cleanupError.isNullOrBlank()
     // نسخة الخادم الدورية قد تصل متأخرة عن البث الحيّ من Firebase؛ لا نسمح
     // لها بإرجاع الحالة (مثلاً من publishing إلى scheduled) أو مسح العدّاد.
     val incomingStamp = scheduleStamp(incoming)
@@ -295,27 +340,18 @@ fun mergeSchedules(incoming: PublishSchedule?, existing: PublishSchedule?): Publ
         incoming.state != existing.state -> {
             val incomingRank = scheduleRank(incoming.state)
             val existingRank = scheduleRank(existing.state)
-            incomingRank > existingRank || (incomingRank == existingRank && incomingRich)
+            incomingRank > existingRank ||
+                (incomingRank == existingRank && (isRich(incoming) || !isRich(existing)))
         }
-        else -> incomingRich || !existingRich
+        else -> isRich(incoming) || !isRich(existing)
     }
     val base = if (preferIncoming) incoming else existing
     val other = if (preferIncoming) existing else incoming
+    // كل الحقول الحيّة تأتي من النسخة الأحدث كما هي. لا نعيد خطأً قديماً ولا
+    // حاوية أو دليل نشر مسحها الخادم عند إعادة الجدولة؛ نملأ فقط ما هو غائب
+    // تماماً في النسخة الأحدث.
     return base.copy(
         at = if (base.at > 0L) base.at else other.at,
         timezone = base.timezone.ifBlank { other.timezone },
-        error = base.error ?: other.error,
-        attempts = maxOf(base.attempts, other.attempts),
-        containerId = base.containerId ?: other.containerId,
-        mediaId = base.mediaId ?: other.mediaId,
-        publishedAt = maxOf(base.publishedAt, other.publishedAt),
-        stageAt = maxOf(base.stageAt, other.stageAt),
-        cleanupAt = maxOf(base.cleanupAt, other.cleanupAt),
-        manualPublish = base.manualPublish || other.manualPublish,
-        publishSource = base.publishSource ?: other.publishSource,
-        cleanupError = base.cleanupError ?: other.cleanupError,
-        cleanupActive = base.cleanupActive || other.cleanupActive,
-        cleanupR2Deleted = base.cleanupR2Deleted || other.cleanupR2Deleted,
-        cleanupRecordsPresent = base.cleanupRecordsPresent && other.cleanupRecordsPresent,
     )
 }

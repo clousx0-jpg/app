@@ -152,9 +152,20 @@ class ReelArchive(
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    // طلبات التحكم القصيرة (لقطة المواعيد، الحفظ، الترتيب، الحذف): لا نترك
+    // الواجهة معلّقة 150 ثانية لو تأخّر الخادم.
+    private val controlHttp: OkHttpClient = baseClient.newBuilder()
+        .callTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
+
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+        // null من الخادم لحقل Boolean غير قابل للـnull يرجع للقيمة الافتراضية
+        // بدل إفشال قراءة اللقطة كلها.
+        coerceInputValues = true
     }
 
     val configured: Boolean get() = base.isNotBlank()
@@ -229,7 +240,7 @@ class ReelArchive(
                 .apply { if (token.isNotBlank()) header("X-Api-Key", token) }
                 .build()
 
-            http.newCall(request).execute().use { response ->
+            controlHttp.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@runCatching null
                 val text = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
                 if (text.isBlank()) return@runCatching null
@@ -260,7 +271,7 @@ class ReelArchive(
                     .post(payload)
                     .build()
 
-                http.newCall(request).execute().use { response ->
+                controlHttp.newCall(request).execute().use { response ->
                     val text = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
                     if (!response.isSuccessful) {
                         val reason = runCatching {
@@ -346,7 +357,7 @@ class ReelArchive(
                     .post(payload)
                     .build()
 
-                http.newCall(request).execute().use { response ->
+                controlHttp.newCall(request).execute().use { response ->
                     val text = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
                     val reply = runCatching {
                         json.decodeFromString<ReorderReply>(text)
@@ -378,7 +389,7 @@ class ReelArchive(
                 .delete()
                 .build()
 
-            http.newCall(request).execute().use { response ->
+            controlHttp.newCall(request).execute().use { response ->
                 // 404: لا شيء متبقٍ على الخادم أصلاً، فالحذف ناجح.
                 if (response.code == 404) return@runCatching
                 if (!response.isSuccessful) {

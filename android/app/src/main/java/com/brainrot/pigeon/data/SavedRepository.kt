@@ -141,10 +141,14 @@ class SavedRepository(
         val local = readLocal()
         val remoteSchedules = remote.fetchSchedules().getOrNull()
 
+        // المواعيد النهائية (نُشر/فشل/غير مؤكد) لا تُحسب: الريل الجديد يبعد
+        // يومًا عن آخر ريل ما زال في الطريق إلى النشر، وليس عن ريل قديم فشل.
         val last = buildList {
-            local.forEach { item -> item.schedule?.at?.takeIf { it > 0L }?.let { add(it) } }
+            local.forEach { item ->
+                item.schedule?.takeIf { it.at > 0L && !it.isFinal }?.let { add(it.at) }
+            }
             remoteSchedules?.values?.forEach { schedule ->
-                if (schedule.at > 0L) add(schedule.at)
+                if (schedule.at > 0L && !schedule.isFinal) add(schedule.at)
             }
         }.maxOrNull()
 
@@ -243,13 +247,29 @@ class SavedRepository(
         val times = archive.reorder(ids).getOrElse { return Result.failure(it) }
         if (times.isEmpty()) return Result.success(Unit)
 
+        val moment = System.currentTimeMillis()
         context.savedStore.edit { prefs ->
             val next = decode(prefs[SAVED_ITEMS_KEY]).map { item ->
                 val at = times[item.id] ?: return@map item
+                // نفس ما يفعله الخادم عند إعادة الجدولة: مسح آثار أي محاولة
+                // نشر سابقة حتى لا يبقى خطأ أو دليل نشر قديم في الواجهة.
                 item.copy(
                     schedule = (item.schedule ?: PublishSchedule()).copy(
                         at = at,
                         state = ScheduleSlots.STATE_SCHEDULED,
+                        error = null,
+                        attempts = 0,
+                        containerId = null,
+                        mediaId = null,
+                        publishedAt = 0L,
+                        stageAt = moment,
+                        cleanupAt = 0L,
+                        manualPublish = false,
+                        publishSource = null,
+                        cleanupError = null,
+                        cleanupActive = false,
+                        cleanupR2Deleted = false,
+                        cleanupRecordsPresent = true,
                     ),
                 )
             }
@@ -361,9 +381,12 @@ class SavedRepository(
     private suspend fun syncRemoteOnce(): Result<Unit> {
         val remoteItems = remote.fetchAll().getOrElse { return Result.failure(it) }
         // المواعيد منفصلة عن سجل الريل حتى لا يمسحها PATCH من التطبيق.
-        val remoteSchedules = remote.fetchSchedules().getOrDefault(emptyMap())
+        // فشل قراءة المواعيد لا يعني أنها اختفت: بدونه قد نحسب ريلز
+        // منشورة/تنشر الآن "نُظّفت" ونحذفها من الجهاز بالخطأ، فنوقف المزامنة.
+        val remoteSchedules = remote.fetchSchedules().getOrElse { return Result.failure(it) }
         val remoteIds = remoteItems.map { it.id }.toSet()
         var pending: List<SavedItem> = emptyList()
+        var scheduleRetries: List<SavedItem> = emptyList()
         var toArchive: List<SavedItem> = emptyList()
         val localBefore = readLocal()
 
@@ -487,6 +510,16 @@ class SavedRepository(
                 .sortedByDescending { it.createdAt }
                 .take(MAX_SAVED_ITEMS)
 
+            // ريل سُجّل في Firebase لكن موعده لم يُكتب (انقطاع أو إغلاق التطبيق
+            // بين الخطوتين): نعيد كتابة الموعد في كل مزامنة حتى يُقبل على الخادم.
+            scheduleRetries = next.filter {
+                it.registered &&
+                    !it.scheduleSynced &&
+                    it.id !in activePublishIds &&
+                    SchedulePolicy.canScheduleUrl(it.url) &&
+                    it.schedule?.takeIf { slot -> !slot.isFinal }?.future() != null
+            }
+
             toArchive = next.filter {
                 it.registered &&
                     SchedulePolicy.canScheduleUrl(it.url) &&
@@ -506,6 +539,11 @@ class SavedRepository(
             register(item)
             // لا نرفع موعداً مضى: إعادة رفعه بعد الحذف تجعل الـWorker ينشر الريل ثانية.
             item.schedule?.future()?.let { pushSchedule(item.id, it.at) }
+        }
+        scheduleRetries.forEach { item ->
+            item.schedule?.takeIf { !it.isFinal }?.future()?.let { slot ->
+                pushSchedule(item.id, slot.at)
+            }
         }
         toArchive.forEach { item ->
             scope.launch { archive.request(item, tiktok.resolve(item.url)) }

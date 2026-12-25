@@ -127,6 +127,8 @@ import com.brainrot.pigeon.data.SavedItem
 import com.brainrot.pigeon.data.SchedulePlanner
 import com.brainrot.pigeon.data.SchedulePolicy
 import com.brainrot.pigeon.data.ScheduleSlots
+import com.brainrot.pigeon.data.canEditSchedule
+import com.brainrot.pigeon.data.canPublishNow
 import com.brainrot.pigeon.data.isPublishing
 import com.brainrot.pigeon.ui.theme.Accent
 import com.brainrot.pigeon.ui.theme.Outline
@@ -768,7 +770,7 @@ private fun ReelSheet(
                 }
 
                 // النشر الآن: يلغي العدّاد ويبدأ نفس سلسلة النشر على الخادم فوراً.
-                if (scheduled != null && !scheduled.isPublishing) {
+                if (scheduled != null && scheduled.canPublishNow) {
                     SheetDivider()
                     SheetRow(
                         label = if (publishing) {
@@ -798,7 +800,9 @@ private fun ReelSheet(
                     }
                 }
 
-                if (SchedulePolicy.canSchedule(item)) {
+                if (SchedulePolicy.canSchedule(item) &&
+                    (scheduled == null || scheduled.canEditSchedule)
+                ) {
                     SheetDivider()
                     SheetRow(
                         label = if (scheduled == null) {
@@ -1620,13 +1624,17 @@ private fun ScheduleStateLine(
 
 @Composable
 private fun PublishSchedule.liveStageText(now: Long): String = when {
+    // الحالات الخاصة أولاً: publishedAt يكون موجوداً أيضاً أثناء verifying
+    // وcleaning وunverified، فلا يجوز أن يخفي حالتها الحقيقية.
+    state == ScheduleSlots.STATE_FAILED -> stringResource(R.string.reel_live_stage_failed)
+    state == ScheduleSlots.STATE_UNVERIFIED -> stringResource(R.string.reel_live_stage_unverified)
+    state == ScheduleSlots.STATE_CLEANING -> stringResource(R.string.reel_live_stage_cleaning)
+    state == ScheduleSlots.STATE_VERIFYING -> stringResource(R.string.reel_live_stage_verifying)
+    state == ScheduleSlots.STATE_PUBLISHING -> stringResource(R.string.reel_live_stage_publishing)
     // نشر فعلي على إنستغرام أو اكتماله: يبقى هذا النص حتى لو كان الموعد في
     // المستقبل (نشر يدوي).
     state == ScheduleSlots.STATE_PUBLISHED || publishedAt > 0L ->
         stringResource(R.string.reel_live_stage_published)
-    state == ScheduleSlots.STATE_CLEANING -> stringResource(R.string.reel_live_stage_cleaning)
-    state == ScheduleSlots.STATE_VERIFYING -> stringResource(R.string.reel_live_stage_verifying)
-    state == ScheduleSlots.STATE_PUBLISHING -> stringResource(R.string.reel_live_stage_publishing)
     // ما دام الموعد لم يحن بعد، اعرض العدّاد حتى آخر ثانية، بغضّ النظر عن
     // حالة التحضير (prepared/preparing/creating)، كي لا يختفي العدّاد قبل
     // وقت النشر.
@@ -1637,17 +1645,18 @@ private fun PublishSchedule.liveStageText(now: Long): String = when {
     state == ScheduleSlots.STATE_PREPARED -> stringResource(R.string.reel_live_stage_prepared)
     state == ScheduleSlots.STATE_PREPARING -> stringResource(R.string.reel_live_stage_preparing)
     state == ScheduleSlots.STATE_CREATING -> stringResource(R.string.reel_live_stage_creating)
-    state == ScheduleSlots.STATE_UNVERIFIED -> stringResource(R.string.reel_live_stage_unverified)
-    state == ScheduleSlots.STATE_FAILED -> stringResource(R.string.reel_live_stage_failed)
     else -> stringResource(R.string.reel_live_stage_scheduled)
 }
 
 @Composable
 private fun PublishSchedule.cleanupStatusText(now: Long): String? {
     val cleanupErr = cleanupError?.takeIf { it.isNotBlank() }
+    // أي خطأ تنظيف يظهر فوراً حتى أثناء cleaning، وإلا بقي المالك يرى
+    // "جارٍ التنظيف" بينما الخادم عالق على خطأ حقيقي.
+    if (cleanupErr != null) {
+        return stringResource(R.string.reel_live_cleanup_error, cleanupErr)
+    }
     return when {
-        cleanupErr != null && state != ScheduleSlots.STATE_CLEANING ->
-            stringResource(R.string.reel_live_cleanup_error, cleanupErr)
         state == ScheduleSlots.STATE_CLEANING && cleanupAt > now ->
             stringResource(R.string.reel_live_cleanup_pending)
         state == ScheduleSlots.STATE_CLEANING && cleanupR2Deleted && cleanupRecordsPresent ->

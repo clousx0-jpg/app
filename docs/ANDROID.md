@@ -1,25 +1,22 @@
 # تطبيق Android — brainrot.pigeon
 
-تطبيق Android أصلي (Kotlin + Jetpack Compose) لحساب `@brainrot.pigeon`: يعرض إحصائيات
-إنستغرام لايف، ويستقبل روابط وملفات Reels وTikTok من Share Sheet في قائمة ريلز محفوظة
-على Firebase Realtime Database.
+تطبيق Android أصلي (Kotlin + Jetpack Compose) شخصي لحسابي `@brainrot.pigeon`:
+صفحة الحساب تعرض إحصائيات إنستغرام لايف، والشبكة تعرض الريلز المشاركة مع مواعيد
+نشرها. هذا المستودع فيه التطبيق والباكند فقط؛ لا يوجد موقع ويب ولا WebView.
 
-هذا المستودع فيه **التطبيق فقط**؛ ما فيه موقع ويب ولا صفحات HTML/CSS/JS قديمة.
+دليل المالك الكامل (دورة الريل، الحالات، القواعد، النشر) في
+[`../README.md`](../README.md). هذا الملف تفاصيل التطبيق الداخلية.
 
 ---
 
 ## 1. شاشة الحساب
 
-- `ProfileCard` بخلفية `#0c1015` داكنة، فقاعة "Can't decide..." (`NoteBubble`، أفاتار
-  88dp، زوايا 22dp)، أفاتار دائري وشارة توثيق مرسومة بـ Canvas.
-- عدّاد أرقام متدحرج (`RollingNumber` + `RollingDigit`، 720ms): كل خانة رقم عمود
-  من خليتين ينزلق بـ `graphicsLayer.translationY`، وعند تغيّر عدد الخانات يُعاد
-  البناء مع أنيميشن pop. لا WebView ولا HTML إطلاقاً.
-- صورة البروفايل: رمادي ثم الجديدة تطفو — matrix تشبع/سطوع + fade + scale 1.06 → 1.
+- `ProfileCard` بخلفية داكنة، فقاعة نص، أفاتار دائري وشارة توثيق مرسومة بـCanvas.
+- عدّاد أرقام متدحرج (`RollingNumber`) بـ`graphicsLayer` بدون WebView.
 - تحديث كل 5 ثوانٍ مع فاصل أدنى ثانيتين وسباق بين البروكسي وGraph
   (`ProfileViewModel` + `ProfileRepository`: Mutex + min gap + race).
-- كاش آخر بيانات في DataStore (`pigeon_profile`) وSkeleton أثناء الجلب — لا أرقام
-  افتراضية إطلاقاً.
+- كاش آخر بيانات في DataStore (`profile_json_v2`) وSkeleton أثناء الجلب — لا
+  أرقام افتراضية إطلاقاً.
 
 ## 2. بنية المشروع
 
@@ -28,160 +25,116 @@ android/
   app/src/main/java/com/brainrot/pigeon/
     AppContainer.kt          # تجميع التبعيات (OkHttp، DataStore، المستودعات)
     MainActivity.kt          # نقطة الدخول + التبويبات + onNewIntent
-    data/                    # Profile, ProfileRepository, Settings, Saved, FirebaseReels, ReelThumbnails, AvatarLoader
-    share/                   # ShareParser, ShareIntake, ShareReceiverActivity
-    ui/                      # الشاشات + ViewModels + components + theme
-  app/src/test/              # اختبارات JVM لمحلل الروابط (تعمل على CI)
-  gradle/libs.versions.toml  # كل الإصدارات في مكان واحد
+    data/
+      Schedule.kt            # PublishSchedule، الحالات، ScheduleSlots، SchedulePolicy، mergeSchedules
+      SavedItem.kt           # SavedItem، ArchiveState، IngestState، canReorder
+      SavedRepository.kt     # DataStore + المزامنة + الرفع + الجدولة + الترتيب + التنظيف
+      FirebaseReels.kt       # REST + SSE على Firebase RTDB
+      ReelArchive.kt         # عميل الـWorker (أرشفة، لقطة، جدولة، ترتيب، نشر الآن، تحميل، حذف)
+      Profile*.kt, TikTokMedia.kt, ReelThumbnails.kt, AvatarLoader.kt, Stores.kt
+    share/                   # ShareParser، ShareIntake، ShareReceiverActivity
+    ui/
+      SavedScreen.kt         # شبكة الريلز، الحالات، النافذة السفلية، أنيميشن الخروج
+      SavedViewModel.kt      # الدمج، الترتيب، النشر الآن، متابعة التنظيف
+      ScheduleEditDialog.kt  # تعديل الموعد
+      ProfileScreen.kt, ProfileViewModel.kt, Root.kt, components/, theme/, util/
+  app/src/test/              # اختبارات JVM: ScheduleSlotsTest، ShareParserTest
+  gradle/libs.versions.toml  # الإصدارات
 ```
 
-الطبقات: `ui` لا تتصل بالشبكة مباشرة، بل عبر `Repository`؛ و`AppContainer` هو المكان
-الوحيد لإنشاء التبعيات، فأي إضافة مستقبلية (شاشة، API، تخزين) تُضاف بسهولة.
+الطبقات: `ui` لا تتصل بالشبكة مباشرة بل عبر `SavedRepository`/`ProfileRepository`،
+و`AppContainer` هو المكان الوحيد لإنشاء التبعيات. كل منطق المواعيد في
+`Schedule.kt` ومستخدم من الواجهة والمستودع معاً حتى لا يختلف عرض عن آخر.
 
-## 3. البناء والتثبيت على الهاتف (Debug فقط)
+## 3. البناء والتثبيت
 
-> البناء النهائي (AAB/APK للإصدار) يتم **فقط** على GitHub Actions. الأوامر هنا للتجربة
-> على جهازك عبر USB.
+البناء **على GitHub Actions فقط** (قاعدة `AGENTS.md`: لا بناء محلي على جهازي).
+`.github/workflows/android.yml`:
 
-المتطلبات على الكمبيوتر:
-1. JDK 17 (Temurin مثلاً).
-2. Android SDK: `platform-tools` (فيه `adb`) و`platforms;android-35` و`build-tools;35.0.0`.
-   يمكن تثبيتها بـ `sdkmanager` من cmdline-tools.
-3. Gradle 8.13 (أو شغّل `gradle wrapper --gradle-version 8.13` مرة واحدة لإنشاء `./gradlew`).
+- يعمل على `push` إلى `main`، وعلى PR، وعلى وسوم `v*`، ويدوياً.
+- يثبّت JDK 17 وGradle 8.13 ثم يشغّل `testReleaseUnitTest` ثم
+  `assembleRelease` (R8 + تصغير الموارد).
+- يرفع `brainrot-pigeon-apk` وينشر `app-release.apk` في Release باسم `latest`
+  مع كل دفعة (عدا Pull Requests).
+- `versionCode = 1000 + رقم تشغيل GitHub`، `versionName = 1.9.0`.
+- التطبيق موقّع بالمفتاح المشترك داخل المستودع
+  `android/signing/schep.p12`، و`applicationId` هو `com.brainrot.pigeon.debug`
+  (مقصود: يُثبَّت التحديث فوق النسخة المثبتة بلا حذف ولا فقدان بيانات).
+- التثبيت على الهاتف: Android 8.0 (API 26) أو أحدث، حمّل `app-release.apk` من
+  صفحة Releases ← `latest` أو من Artifact آخر تشغيل ناجح.
 
-بعدها:
-
-```bash
-# من مجلد android/
-adb devices                      # لازم يظهر جهازك بحالة device
-gradle :app:installRelease       # يبني Release ويثبته مباشرة
-adb shell am start -n com.brainrot.pigeon.debug/com.brainrot.pigeon.MainActivity
-adb logcat --pid=$(adb shell pidof -s com.brainrot.pigeon.debug)
-```
-
-تثبيت APK موجود بدون إعادة بناء:
-
-```bash
-adb install -r app/build/outputs/apk/release/app-release.apk
-```
-
-ملاحظة: نسخة الـ Release تحمل `applicationId` نفسه الذي اعتاد التطبيق
-عليه (`com.brainrot.pigeon.debug`) وتُوقَّع بالمفتاح المشترك، فيُثبَّت التحديث
-فوق النسخة المثبتة دون حذف.
-
-`IG_USER_ID` الافتراضي يُقرأ من `local.properties` (غير مرفوع إلى Git):
+القيم المدمجة وقت البناء (في `android/app/build.gradle.kts`) ويمكن تجاوزها من
+`android/local.properties` غير المرفوع فقط:
 
 ```properties
-sdk.dir=C:\\Users\\<you>\\AppData\\Local\\Android\\Sdk
 pigeon.igUserId=17841438848736931
 pigeon.igAccessToken=<اختياري: تجاوز التوكن المدمج>
+pigeon.apiEndpoint=<اختياري: بروكسي البروفايل>
+pigeon.archiveEndpoint=<اختياري: عنوان الـWorker>
+pigeon.archiveToken=<اختياري: يطابق سر API_TOKEN في الـWorker>
+pigeon.firebaseDb=<اختياري: عنوان Firebase>
 ```
 
-**توكن إنستغرام مدمج في البناء** عبر `BuildConfig.DEFAULT_IG_ACCESS_TOKEN`
-(قيمته الافتراضية في `android/app/build.gradle.kts`)، ولا توجد شاشة إعدادات
-لتعديله. هذا مقصود لأن التطبيق شخصي للاستخدام الخاص.
+لا توجد شاشة إعدادات لتعديل التوكن؛ هو مدمج لأن التطبيق شخصي.
 
-## 4. GitHub Actions (البناء الفعلي)
+## 4. استقبال المشاركة (Share Sheet)
 
-الملف: `.github/workflows/android.yml`.
+`ShareReceiverActivity` نافذة شفافة فوق التطبيق المُشارِك، مسجّلة في المانيفست لـ:
 
-- يعمل على `push` إلى `main`، وعلى Pull Request، وعلى أي وسم `v*`، ويدوياً.
-- يثبّت JDK 17 وGradle 8.13، ويشغّل `testReleaseUnitTest` ثم `assembleRelease` فقط.
-- لا يُبنى debug ولا يُنشر: النسخة المنشورة دائماً `app-release.apk` محسّنة بـ R8.
-- يرفع أثراً واحداً `brainrot-pigeon-apk`، وينشر الـ APK في Release باسم `latest`
-  مع كل دفعة (عدا Pull Requests).
-
-توقيع الإصدار (اختياري لكن مطلوب للنشر على Google Play). أضف هذه الأسرار في
-Settings → Secrets and variables → Actions:
-
-| Secret | القيمة |
-| --- | --- |
-| `KEYSTORE_BASE64` | ناتج `base64 -w0 release.jks` |
-| `KEYSTORE_PASSWORD` | كلمة سر الـ keystore |
-| `KEY_ALIAS` | alias المفتاح |
-| `KEY_PASSWORD` | كلمة سر المفتاح |
-
-إذا لم توجد الأسرار، يُبنى AAB غير موقّع (ينجح البناء، لكن لا يُنشر على Play).
-
-## 5. استقبال المشاركة (Share Sheet)
-
-`ShareReceiverActivity` شاشة شفافة فوق التطبيق المُشارِك (بوب-أب Compose في
-المنتصف، View/Close)، مسجّلة في المانيفست لـ:
-
-- `ACTION_SEND` مع `text/plain` (روابط إنستغرام/TikTok).
+- `ACTION_SEND` مع `text/plain`.
 - `ACTION_SEND` مع `image/*` و`video/*`.
 - `ACTION_SEND_MULTIPLE` مع صور/فيديو.
-- `ACTION_VIEW` لروابط `instagram.com/reel|reels` و`tiktok.com` و`vm.tiktok.com`،
+- `ACTION_VIEW` لروابط `instagram.com/reel|reels` و`tiktok.com` و`vm/vt.tiktok.com`،
   ورابط التطبيق `brainrotpigeon://share`.
 
 عند المشاركة:
-1. يُحلَّل النص ويُستخرج أول رابط (`ShareParser`، نقي وقابل للاختبار).
-2. تُطبَّع روابط إنستغرام إلى `https://www.instagram.com/reel/<code>` مع حذف
-   باراميترات التتبع، وروابط TikTok تُحفظ كما هي بدون query.
-3. الملفات (فيديو/صورة) تُنسخ إلى `filesDir/saved/` بحد أقصى 150MB، لأن صلاحية
-   Uri من التطبيق المُرسل مؤقتة.
-4. **قبل الحفظ** تظهر خطوة الموعد:
-   - أول ريل مجدول: اختيار الساعة والدقيقة (19:00 افتراضياً) ثم اختيار التاريخ
-     من الأيام القادمة. لا يُقبل موعد في الماضي.
-   - الريلز التالية: الموعد تلقائي = آخر موعد + يومان كاملان، أي النشر في اليوم
-     الثالث الساعة 19:00 بتوقيت الجزائر. تظهر شاشة تأكيد بالموعد المحسوب.
-   - روابط إنستغرام/تيك توك فقط تُجدول. الملفات المحلية تُحفظ فوراً بلا موعد
-     لأن Cloudflare لا يستطيع نشرها من R2.
-   - الإلغاء أو الضغط خارج النافذة يحذف الملفات المنسوخة ولا يحفظ شيئاً.
-5. بعد التأكيد فقط يُحفظ السجل محلياً ويُرفع إلى Firebase، ويُرفع موعده إلى
-   `/schedules/<id>` (انظر القسم 6)، ثم يبدأ Cloudflare بأرشفته في R2.
-6. لا ينتقل المستخدم خارج إنستغرام: شاشة المشاركة شفافة وتعرض بوب-أب في منتصف
-   الشاشة فوق إنستغرام، وبعد الحفظ: «Reel added» + الموعد، وزرّا **View**
-   و**Close**. View يفتح التطبيق على شبكة الريلز، وClose يرجّعك لإنستغرام فوراً.
-   (لا تحتاج `SYSTEM_ALERT_WINDOW`: النافذة عبارة عن Activity شفافة شرعية فوق
-   التطبيق الذي شارك.)
 
-كل نصوص الواجهة بالإنجليزية فقط؛ العربية باقية في تعليقات الكود والتوثيق.
+1. `ShareParser`/`ShareIntake` يقرآن النص والملفات. تُطبَّع روابط إنستغرام إلى
+   `https://www.instagram.com/reel/<code>` وتُحفظ تيك توك بلا query.
+2. **مرفوض**: بوستات إنستغرام (`/p/`، `kind=post`، صور، `media_type=image`)،
+   أو أي رابط غير قابل للجدولة (بروفايل، صفحة صوت، رابط عام) أو ملف صورة من
+   إنستغرام. تظهر شاشة **Not supported** ولا يُحفظ ولا يُرفع شيء.
+3. **ملفات الفيديو المحلية**: تُنسخ إلى `filesDir/saved/` (حد 150MB) وتُحفظ
+   فوراً كعناصر بلا موعد؛ Cloudflare لا ينشر ملفات الهاتف. لا تدخل شبكة
+   المواعيد ولا تُرفع للخادم.
+4. **الخطة** (`SavedRepository.schedulePlan`):
+   - لا يوجد ريل غير نهائي مجدول: `SchedulePlan.Manual` → منتقي الوقت (19:00
+     افتراضياً) ثم منتقي التاريخ. أقل موعد مقبول: الآن + 30 ثانية.
+   - يوجد ريل سابق: `SchedulePlan.Auto` = آخر موعد غير نهائي + يوم واحد الساعة
+     19:00 بتوقيت الجزائر (`ScheduleSlots.nextAfter`). يمكن تغييره يدوياً.
+   - المواعيد النهائية (`published`/`failed`/`unverified`) لا تُحسب.
+5. **الإلغاء** أو الضغط خارج النافذة يحذف الملفات المنسوخة ولا يحفظ شيئاً.
+6. بعد التأكيد: `SchedulePlanner.assign` يعطي الريل الأول الموعد المختار وكل ريل
+   بعده اليوم التالي 19:00، ثم `SavedRepository.addAll` يحفظ محلياً ويرفع في
+   الخلفية. تظهر «Reel added» مع الموعد وزرّا **View** و**Close**.
 
-الصلاحيات: المشاركة نفسها لا تحتاج أي صلاحية. `READ_MEDIA_IMAGES/VIDEO`
-و`READ_EXTERNAL_STORAGE` (حتى API 32) موجودة فقط للاختيار اليدوي المستقبلي.
-`FileProvider` مضبوط لمشاركة الملفات المحفوظة للخارج.
+كل نصوص الواجهة بالإنجليزية فقط؛ العربية في التعليقات والتوثيق.
 
-## 6. الريلز المجدولة (Firebase + الشبكة)
+الصلاحيات: المشاركة لا تحتاج أي صلاحية. `READ_MEDIA_*` موجودة للاختيار اليدوي
+المستقبلي فقط. `FileProvider` مضبوط للملفات المحفوظة.
 
-- **الإضافة**: طريقها الوحيد مشاركة ريل من إنستغرام مع التطبيق (Share Sheet).
-- **الشبكة**: صفحة ثانية بجانب الحساب داخل `VerticalPager`، بتصميم إنستغرام
-  (شريط أيقونة الشبكة + ٣ أعمدة ريلز **قائمة 9:16** بفواصل 2dp). كل خانة تعرض
-  صورة الغلاف الحقيقية من إنستغرام، وشريط تعتيم سفلي ليظهر كود الريل،
-  وشارة `✓` على السجل المسجل. السحب للأعلى يرفع صفحة الحساب بإنميشن،
-  والسحب للأسفل أو زر الرجوع يرجّعها. لا يوجد شريط علوي ولا زر قائمة.
-- **نعومة السحب**: `VerticalPager` يُجهّز الصفحتين مسبقاً
-  (`beyondViewportPageCount = 1`) فما تُبنى الشبكة وسط حركة الإصبع، وسلوك
-  الإفلات `PagerDefaults.flingBehavior` بحركة `tween` 280ms وعتبة تبديل
-  0.16 بدل النابض (فما يرجع الصفحة للوراء). تحديث الحساب الدوري (5 ثوانٍ)
-  يتوقف والشبكة ظاهرة عبر `ProfileViewModel.setPollingEnabled(false)`،
-  وصور الخانات تُفكّ بحجم مصغّر (`AvatarLoader.load(url, targetSize = 360)`)
-  لتخفيف الضغط على الذاكرة أثناء التمرير.
-- **صور الغلاف**: `ReelThumbnails` يجيب غلاف **الفيديو الأصلي** من المنصتين
-  ويحفظه مع السجل محلياً وفي Firebase:
-  - إنستغرام: oEmbed العامة
-    (`https://www.instagram.com/api/v1/oembed/?url=<reel>`) → `thumbnail_url`
-    (تم التحقق: JPEG 640×640).
-  - تيك توك: oEmbed العامة أولاً، وإن ما رجّعت صورة (معظم الفيديوهات حالياً
-    ما ترجع `thumbnail_url`) نقرأ صفحة `https://m.tiktok.com/v/<id>.html`
-    ونأخذ رابط الغلاف الموقّع منها (`...cover:720:720.jpeg?...`، تم التحقق:
-    JPEG 200 OK). روابط `vm/vt.tiktok.com` و`/t/...` تُتبع تحويلاتها أولاً
-    لاستخراج كود الفيديو.
-  - الريلز القديمة بلا صورة تُجلب لها عند فتح الشبكة (حد أقصى 30 محاولة لكل
-    فتح). لو فشل الجلب تبقى الخانة بتدرّج داكن وأيقونة ريل بدل الصورة.
-- **أرشفة تيك توك**: Cloudflare لا يقدر يحل روابط تيك توك (روابط الصفحة
-  `*-prime` ترد 403 وtikwm يحجب عناوين Cloudflare)، فـ`TikTokMedia` يحل
-  الرابط من شبكة الهاتف إلى `*.tiktokcdn.com` بلا علامة مائية ويرسله في حقل
-  `media` مع طلب الأرشفة؛ الـWorker ينزّله ويخزنه في R2 كإنستغرام تماماً.
-  و`SavedRepository` ينتظر حالة المهمة ولا يعيد الطلب إلا إذا توقف التقدّم أو
-  فشلت المهمة، ولا تُنقص النسبة المعروضة أبداً.
-- **قاعدة البيانات**: `FirebaseReels` يكلّم RTDB عبر REST بدون SDK:
+## 5. الريلز المجدولة: Firebase والشبكة
+
+### الإضافة والحفظ
+
+- `SavedRepository` يكتب DataStore أولاً (فوري)، ثم في `CoroutineScope` على
+  مستوى `AppContainer`:
+  1. يرفع الغلاف ثم السجل بـ`PATCH <db>/reels/<id>.json` (لا يمسح حالة الأرشيف).
+  2. يطلب الأرشفة `POST /reels` على الـWorker (مع `media` لتيك توك).
+  3. يرفع الموعد `POST /schedules` على الـWorker (الخادم يملك الموعد).
+- إذا فشل رفع الموعد يبقى `scheduleSynced=false`، ويعاد رفعه في كل مزامنة
+  (`scheduleRetries`) ما دام `registered=true` والموعد مستقبلاً وغير نهائي.
+- `ingest` حالة إضافة حيّة (LOADING/SUCCESS/FAILED) تظهر فوق الخانة، وتُحدَّد من
+  `isIngestSaved` (تسجيل + جدولة) لا من مؤقت محلي. `watchIngestStates` ينهيها
+  ويتعامل مع الفشل الحقيقي فقط بعد التأكد من Firebase.
+
+### Firebase
 
 ```
 PATCH <db>/reels/<id>.json      # رفع/تحديث سجل (لا يمسح حالة الأرشيف)
 GET   <db>/reels.json           # كل الريلز (null = فاضية)
-PATCH <db>/schedules/<id>.json  # موعد النشر (منفصل عن سجل الريل)
-GET   <db>/schedules.json       # كل المواعيد
+GET   <db>/schedules.json       # كل المواعيد (للقراءة فقط من التطبيق)
+SSE   <db>/.json                # بث حيّ: event put/patch
 ```
 
 ```json
@@ -197,62 +150,88 @@ GET   <db>/schedules.json       # كل المواعيد
 }
 ```
 
-```json
-{
-  "at": 1764000000000,
-  "timezone": "Africa/Algiers",
-  "state": "scheduled"
-}
-```
+المواعيد تحت `/schedules/<id>` يكتبها الـWorker وحده:
+`at` (epoch millis)، `timezone`: `Africa/Algiers`، `state`، `error`، `attempts`،
+`containerId`، `mediaId`، `publishedAt`، `stageAt`، `cleanupAt`، `manualPublish`،
+`publishSource`، `cleanupError`، `cleanupActive`، `cleanupR2Deleted`،
+`cleanupRecordsPresent`. التطبيق لا يكتب هذا السجل أبداً.
 
-- `at` = epoch millis لموعد النشر (19:00 الجزائر). الموعد يُحفظ بـ24 ساعة
-  داخلًيا، والواجهة تعرضه 12 ساعة مع AM/PM. الـWorker يكتب الحقول
-  `state` (`scheduled` / `creating` / `publishing` / `published` / `failed`)،
-  `attempts`، `containerId`، `mediaId`، `publishedAt`، و`error`. التطبيق لا
-  يرسلها في PATCH حتى لا يمسح تقدّم النشر.
-- الموعد الأول يدوي من نافذة المشاركة؛ كل موعد بعده = آخر `at` + 3 أيام
-  تقويمية (يومان كاملان بين الريلين). الاختبارات في `ScheduleSlotsTest`.
-- الشبكة تعرض أسفل كل خانة شارة ساعة (مجدول)، صح (نُشر)، أو `!` (فشل)،
-  والضغط المطوّل يظهر الموعد المختصر.
+`FirebaseReels` يقرأ بـ`coerceInputValues=true` حتى لا يُفشل `null` من الخادم
+قراءة القائمة كلها.
 
-- `registered` = السجل موجود ومسجّل فعلاً في قائمة التطبيق؛ يصير `true` بعد
-  نجاح الرفع أو بعد سحبه من القاعدة.
-- `SavedRepository` يكتب DataStore أولاً (فوري بدون شبكة) ثم يرفع في
-  `CoroutineScope` على مستوى `AppContainer`، فلا يُلغى الرفع بإغلاق شاشة المشاركة.
-- عند كل عودة للتطبيق (`onResume`) وكل 15 ثانية أثناء العرض: `syncFromRemote()`
-  يسحب القائمة من Firebase، يدمجها مع المحلي (سجلات Firebase تتقدّم، الأحدث
-  أولاً)، ويرفع أي عنصر محلي لسا ما وصل للقاعدة. المواعيد المنشورة تُحذف من
-  القائمة ومن `reels/<id>` و`schedules/<id>` في نفس المزامنة.
-- التطبيق لا يرفع موعداً مضى أبداً (`.future()` في `SavedRepository`) حتى لا
-  يعيد الـWorker نشر ريل نُشر وانحذف سجله.
-- القاعدة تقبل قراءة/كتابة بدون مصادقة حالياً (تحقق منها بـ curl). إذا شُدّدت
-  القواعد لاحقاً لازم إضافة توكن/مصادقة في `FirebaseReels`.
-- عنوان القاعدة: `BuildConfig.DEFAULT_FIREBASE_DB` ويمكن تجاوزه بـ
-  `pigeon.firebaseDb` في `local.properties` وقت البناء فقط.
+### المزامنة والدمج
 
-## 7. API البروفايل (مساران + سبب فشل ظاهر)
+- `mergeSchedules(incoming, existing)` في `Schedule.kt`: النسخة الأحدث
+  (بـ`stageAt`/`cleanupAt`/`publishedAt`) تحكم الحقول الحية كلها؛ لا تُرجع
+  `publishing` إلى `scheduled`، ولا تُحيي `error`/`cleanupError`/`containerId`
+  قديماً؛ تملأ فقط `at`/`timezone` إن غابا. نفس الدالة تستعملها `SavedRepository`
+  و`SavedViewModel` مع البث الحيّ.
+- `syncRemoteOnce`:
+  - `fetchAll` و`fetchSchedules` لازم ينجحا معاً؛ فشل أحدهما يوقف المزامنة ولا
+    يُفسَّر غياب المواعيد كتنظيف.
+  - `activePublishIds`: كل ريل `published` أو `publishedAt>0` أو `isPublishing`
+    (`publishing`/`verifying`/`cleaning`) يبقى ظاهراً حتى تختفي سجلاته من
+    `reels` و`schedules` معاً → يُرسل `cleanupExits` لتُخرج الخانة بأنيميشن.
+  - `deletedIds` يمنع إحياء أي ريل حذفناه (لقطة قديمة أو رفع متأخر).
+  - الريل المسجّل الذي غاب من الخادم يُمحى محلياً، إلا ما نتابعه حتى التنظيف.
+  - الموعد الماضي لا يُرفع أبداً (`.future()` بهامش 60 ثانية).
+- المزامنة تعمل من: SSE (debounce 300ms)، دورة كل 15 ثانية أثناء العرض، و`onResume`.
 
-التطبيق يحاول مصدرين بالترتيب، ويستخدم أول واحد ينجح:
+### الترتيب وتعديل الموعد والنشر الآن
 
-1. **Instagram Graph API مباشرة** بتوكن مدمج في البناء.
-2. **بروكسي API خارجي على Cloudflare Workers** (`DEFAULT_API_ENDPOINT`، افتراضياً
-   `https://brainrot-pigeon-api.brainrotpigeon.workers.dev/`) — يُستخدم لو حجبت شبكة
-   الهاتف `graph.facebook.com` أو انتهت مهلتها.
+- **الترتيب** (`SavedViewModel.reorder`): يُقبل فقط الريلز الموجودة في لقطة
+  الخادم (`serverSchedules`)، بموعد >0 وليس نهائياً ولا قيد النشر. المواعيد
+  نفسها تُوزَّع حسب الترتيب الجديد، يُطبَّق التوزيع فوراً (`pendingTimes`) ثم
+  يُرسل `POST /schedules/order`، والخادم يعيد `times` فتتحدث القائمة المحلية
+  وتُمسح كل آثار المحاولات السابقة. الخادم يرفض 409 لو ريل قرب موعده أو ينشر
+  الآن أو حصل تعارض.
+- **تعديل الموعد** (`ScheduleEditDialog`): `POST /schedules` بـ`id` و`at`،
+  والتحقق المحلي `ScheduleSlots.isValidFuture` (30 ثانية). زر التغيير مخفي
+  للريل النهائي أو قيد النشر (`canEditSchedule`).
+- **النشر الآن** (`SavedViewModel.publishNow`): متاح فقط إذا `canPublishNow`
+  (نفس `canEditSchedule`: ليس قيد النشر، غير منشور، غير `unverified`). يرسل
+  `POST /publish-now`، والخادم يتولى السلسلة كاملة. الرد 202 مع سبب ليس فشلاً
+  نهائياً؛ الحالة الحية من Firebase تتابع.
 
-إذا فشل الاثنان تُسجَّل الرسالة في logcat بوسم `PigeonProfile`، وتظهر تحت البايو
-سطر صغير: «تعذّر تحديث البيانات من إنستغرام: <السبب>» بدل ما تُعرض الأرقام
-الاحتياطية وكأنها حقيقية. إعادة المحاولة كل 5 ثوانٍ عند الفشل، و5 ثوانٍ عند النجاح،
-مع تحديث فوري عند رجوع التطبيق للواجهة.
+### الحالات في الواجهة
 
-لا توجد أي أرقام افتراضية في `Profile` (العدّادات `Int?` وافتراضها `null`): قبل وصول
-أول بيانات تظهر أشرطة Skeleton لامعة مكان الأرقام، وبعد خطأ تظهر `—`. مفتاح الكاش
-`profile_json_v2` حتى تُهمل أي نسخة قديمة كانت تحمل الأرقام الافتراضية.
+- `liveStageText`: الحالات الخاصة أولاً (`failed`، `unverified`، `cleaning`،
+  `verifying`، `publishing`) ثم `published || publishedAt>0`، ثم عدّاد تنازلي إن
+  بقي وقت، ثم `prepared`/`preparing`/`creating`/`scheduled`. `publishedAt` موجود
+  أيضاً أثناء `verifying/cleaning/unverified` فلم يُعد يخفي حالتها.
+- `cleanupStatusText`: أي `cleanupError` يظهر فوراً حتى أثناء `cleaning`، ثم
+  Pending (`cleanupAt > now`) / Checking (R2 deleted والسجلات ما زالت) / Cleaning
+  / Cleaned.
+- `ReelSheet`: «Publish now» يظهر بـ`canPublishNow`، و«Change date» يظهر إذا
+  `canSchedule(item)` و`canEditSchedule`؛ المعاينة والحذف كما هما.
+- الشبكة: 3 أعمدة 9:16 بفواصل 2dp، أغطية حقيقية، شارة حالة، وسحب لإعادة
+  الترتيب للريلز القابلة لذلك (`SavedItem.canReorder` = `canEditSchedule` +
+  الموعد أبعد من 30 ثانية).
 
-الطلبات المتزامنة (`OkHttp.execute()`) تُنفَّذ داخل `withContext(Dispatchers.IO)`، لأن
-`viewModelScope` يعمل على الـ main thread؛ تشغيلها هناك كان يرمي
-`NetworkOnMainThreadException` ويظهر كخطأ تحديث.
+### صور الغلاف وأرشفة تيك توك
 
-الطلب المباشر:
+- `ReelThumbnails`: إنستغرام من oEmbed العامة؛ تيك توك من oEmbed ثم صفحة
+  `m.tiktok.com/v/<id>.html`. الريلز القديمة بلا غلاف تُجلب لها عند فتح الشبكة
+  (حد 30 محاولة لكل فتح)، وعند الفشل يبقى تدرّج داكن وأيقونة ريل.
+- `TikTokMedia`: يحل رابط `*.tiktokcdn.com` النظيف من شبكة الهاتف ويرسله في
+  `media` مع طلب الأرشفة. `SavedRepository.awaitArchive` لا يعيد الطلب إلا عند
+  توقف التقدم أو الفشل، والنسبة المعروضة لا تنقص أبداً.
+- `ReelArchive`: طلبات التحكم (لقطة المواعيد، الحفظ، الترتيب، الحذف) بمهلة
+  20 ثانية/15 ثانية (`controlHttp`)؛ الأرشفة والنشر اليدوي والتحميل بمهلة
+  طويلة (`http`) لأنها تنتظر عمل Cloudflare/Meta.
+
+## 6. API البروفايل
+
+التطبيق يحاول مصدرين بالترتيب ويستخدم أول ناجح:
+
+1. **Instagram Graph API** مباشرة بتوكن مدمج.
+2. **بروكسي Cloudflare** (`DEFAULT_API_ENDPOINT`، افتراضياً
+   `https://brainrot-pigeon-api.brainrotpigeon.workers.dev/`) لو حجبت الشبكة
+   `graph.facebook.com` أو انتهت مهلتها.
+
+إذا فشل الاثنان تُسجَّل الرسالة في logcat بوسم `PigeonProfile`، ويظهر سطر سبب
+تحت البايو. لا أرقام افتراضية (`Int?` وSkeleton ثم `—` عند الخطأ). عند
+401/403/خطأ 190 يتوقف التحديث التلقائي ويعود عند `onResume`.
 
 ```
 GET https://graph.facebook.com/v27.0/{IG_USER_ID}
@@ -260,37 +239,16 @@ GET https://graph.facebook.com/v27.0/{IG_USER_ID}
     &access_token={ACCESS_TOKEN}
 ```
 
-- `IG_USER_ID` ثابت `17841438848736931`، ويُمكن تجاوزه بـ `pigeon.igUserId`
-  في `local.properties` وقت البناء فقط.
-- `ACCESS_TOKEN` مدمج في الـ APK (`BuildConfig.DEFAULT_IG_ACCESS_TOKEN`) عبر
-  `pigeon.igAccessToken` أو القيمة الافتراضية في `build.gradle.kts`؛ لا توجد
-  شاشة إعدادات ولا يمكن تعديله من داخل التطبيق.
-- الحقول المقروءة: `username`, `biography`, `media_count`, `followers_count`,
-  `follows_count`, `profile_picture_url`.
-- عند 401/403 أو رمز الخطأ 190 من المصدرين معاً يتوقف التحديث التلقائي،
-  ويُعاد التفعيل تلقائياً عند كل عودة للتطبيق (إن كان التوكن ما زال صالحاً).
-- `pigeon.apiEndpoint` في `local.properties` يتجاوز عنوان البروكسي وقت البناء فقط.
+الطلبات المتزامنة تُنفَّذ داخل `withContext(Dispatchers.IO)`.
 
-## 8. ما الذي تم التحقق منه فعلياً وما لم يُتحقق
+## 7. ما تم التحقق منه وما لم يُتحقق
 
-تم التحقق بشكل ساكن فقط (بدون Android SDK أو Gradle أو جهاز على هذا الكمبيوتر):
-
-- صحة XML لكل ملفات الموارد والمانيفست.
-- تطابق أسماء الأنشطة في المانيفست مع ملفات Kotlin.
-- وجود كل مفاتيح `R.string` و`R.drawable` المستخدمة.
-- توازن الأقواس في ملفات Kotlin، وخلو المشروع من WebView.
-
-**لم يتم** تنفيذ أي مما يلي، ولا يمكن اعتباره ناجحاً حتى يُجرَّب:
-
-- `gradle assembleRelease` (سيحدث على GitHub Actions).
-- `ShareParserTest` و`ScheduleSlotsTest` (JVM، سيُشغَّلان على CI).
-- تثبيت على هاتف أو `adb logcat`.
-- المشاركة الفعلية من تطبيق إنستغرام/TikTok وخطوة اختيار الوقت والتاريخ
-  (البوب-أب فوق إنستغرام يحتاج تجربة على الجهاز).
-- شبكة الريلز والشارات والنافذة الطافية بصرياً على جهاز (لا محاكي ولا هاتف هنا).
-- مزامنة Firebase من داخل التطبيق (تم التحقق من REST فقط بـ curl).
-- نشر cron فعلي إلى إنستغرام: تم التحقق حياً (نسخة 5 من الـWorker): الريل
-  `523c9172` نُشر 20 ثانية بعد موعده. لم يُجرّب بعد على الهاتف حذف المنشور
-  من الواجهة والقاعدة بعد النشر.
-
-بعد أول تشغيل لـ Actions، راجع سجل المهمة؛ إذا فشل البناء سيكون الخطأ في السجل نفسه.
+- التحقق الفعلي: GitHub Actions (`testReleaseUnitTest` ثم `assembleRelease`) و
+  `docs/tools/publish_smoke.py` ضمن مهمة نشر الـWorker. راجع آخر تشغيل في تبويب
+  Actions قبل اعتبار أي نسخة ناجحة.
+- `docs/tools/check_android.py`: فحص ساكن لواجهات وموارد Android (يحتاج Python؛
+  غير متوفر على جهازي، فلا أبني ولا أشغّل Gradle محلياً).
+- **لم يُجرَّب على جهاز** بعد آخر تعديلات: المشاركة الفعلية من إنستغرام/تيك توك
+  ونافذة اختيار الموعد، شبكة الريلز بصرياً، السحب لإعادة الترتيب، النشر الآن من
+  التطبيق، أنيميشن الخروج بعد التنظيف. تحتاج تجربة على الهاتف بعد تثبيت آخر
+  APK من `latest`.

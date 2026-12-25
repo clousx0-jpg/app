@@ -151,14 +151,24 @@ class ShareReceiverActivity : ComponentActivity() {
             }
 
             // الملفات المحلية لا يستطيع Cloudflare نشرها؛ تُحفظ فوراً كما قبل.
+            // أي رابط لا يمكن جدولته (بروفايل/صوت/رابط عام) يُرفض بوضوح بدل
+            // أن يُحفظ بلا موعد ويبقى في الشبكة بلا وظيفة.
             if (prepared.none { SchedulePolicy.canSchedule(it) }) {
-                container.saved.addAll(prepared)
-                addedId = prepared.firstOrNull()?.id
-                phase = SharePhase.Added(detailOf(prepared))
+                val localFiles = prepared.filter { it.filePath != null }
+                if (localFiles.isEmpty()) {
+                    intake.discard(prepared)
+                    phase = SharePhase.UnsupportedPost
+                    return@launch
+                }
+                container.saved.addAll(localFiles)
+                addedId = localFiles.firstOrNull()?.id
+                phase = SharePhase.Added(detailOf(localFiles))
                 return@launch
             }
 
-            pending = prepared
+            pending = prepared.filter {
+                SchedulePolicy.canSchedule(it) || it.filePath != null
+            }
             val schedulePlan = container.saved.schedulePlan()
             plan = schedulePlan
             when (schedulePlan) {
@@ -193,7 +203,7 @@ class ShareReceiverActivity : ComponentActivity() {
                     onDate = { date = it },
                     onNext = {
                         val chosen = date?.takeIf {
-                            ScheduleSlots.at(it, hour, minute) > System.currentTimeMillis()
+                            ScheduleSlots.isValidFuture(ScheduleSlots.at(it, hour, minute))
                         }
                         date = chosen ?: SchedulePlanner.defaultManualDate(hour, minute)
                         step = ScheduleStep.Date
@@ -206,11 +216,14 @@ class ShareReceiverActivity : ComponentActivity() {
                         // المستخدم، فنحفظ المختار سواء كان تلقائياً أو معدّلاً يدوياً.
                         val now = System.currentTimeMillis()
                         val chosen = date?.let { ScheduleSlots.at(it, hour, minute) }
-                        if (chosen != null && chosen > now) {
+                        if (chosen != null && ScheduleSlots.isValidFuture(chosen, now)) {
                             save(chosen, container.saved)
                         } else {
-                            // مرّ الوقت المختار أثناء الاختيار: نعيد لموعد صالح.
+                            // مرّ الوقت المختار أثناء الاختيار: نعرض خطوة التاريخ
+                            // بموعد صالح جديد بدل تأكيد صامت لموعد غير مرئي.
+                            plan = SchedulePlan.Manual
                             date = SchedulePlanner.defaultManualDate(hour, minute, now)
+                            step = ScheduleStep.Date
                         }
                     },
                     onCancel = {
@@ -703,7 +716,9 @@ private fun DateStep(
         object : SelectableDates {
             override fun isSelectableDate(utcTimeMillis: Long): Boolean {
                 val day = utcMillisToDate(utcTimeMillis)
-                return ScheduleSlots.at(day, hour, minute) > System.currentTimeMillis()
+                return ScheduleSlots.isValidFuture(
+                    ScheduleSlots.at(day, hour, minute),
+                )
             }
 
             override fun isSelectableYear(year: Int): Boolean =
@@ -748,7 +763,7 @@ private fun DateStep(
     )
 
     val selectedAt = date?.let { ScheduleSlots.at(it, hour, minute) }
-    val valid = selectedAt != null && selectedAt > System.currentTimeMillis()
+    val valid = ScheduleSlots.isValidFuture(selectedAt ?: 0L)
 
     AnimatedContent(
         targetState = valid,

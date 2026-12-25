@@ -1,128 +1,150 @@
-# Pigeon Reels API (Cloudflare Python Worker)
+# Pigeon Reels API (Cloudflare Python Worker — v14)
 
-ينزّل ريل إنستغرام أو فيديو تيك توك من رابطه، يخزّنه في R2، ويكتب تقدّم
-المعالجة في Firebase تحت `/reels/<id>/archive` حتى يعرضه التطبيق كنسبة 0..100،
-ثم يقدّم الملف من `GET /download/<id>` لتحميله على الجهاز.
+الـWorker الذي يدير الريلز من أولها لآخرها: ينزّل ريل إنستغرام أو فيديو تيك توك،
+يخزّنه في R2، يجهّز حاوية إنستغرام، ينشر في الموعد عبر Instagram Graph API،
+يتأكد، ثم ينظّف R2 وFirebase. cron في `wrangler.jsonc` يعمل كل دقيقة.
 
-كذلك ينشر الريلز المجدولة من Cloudflare إلى إنستغرام عند موعدها عبر
-Instagram Graph API، من cron داخلي، وليس من جدولة إنستغرام نفسها.
+المسار الكامل والحالات وقواعد عدم التداخل موثّقة بالعربية للمالك في
+[`../README.md`](../README.md). هذا الملف مرجع الـAPI.
 
 ## المسارات
 
 | المسار | الوظيفة |
 | --- | --- |
-| `GET /` | معلومات الخدمة |
-| `POST /reels` | `{"id","url","thumbnail"}` → 202 ويبدأ التنزيل والتخزين |
+| `GET /` | معلومات الخدمة والنسخة (`version: 14`) وقائمة المسارات |
+| `GET /health` | `{"ok":true,"time":...}` |
+| `POST /reels` | `{"id","url","thumbnail"?,"media"?}` → يبدأ الأرشفة، ينتظر حتى 50 ثانية، يرد 202 |
 | `GET /reels/<id>` | حالة الأرشفة (`state`, `progress`, `url`, `bytes`, `error`) |
-| `DELETE /reels/<id>` | حذف الريل: يمسح ملفه من R2 وكل معلوماته من Firebase (409 أثناء النشر) |
-| `GET /download/<id>` | ملف الـmp4 من R2 بـ`Content-Disposition: attachment` |
+| `DELETE /reels/<id>` | حذف الريل: R2 أولاً (بتأكيد الغياب) ثم `reels/<id>` ثم `schedules/<id>`؛ 409 أثناء النشر/التأكيد/التنظيف |
+| `GET /download/<id>` | ملف mp4 من R2 بـ`Content-Disposition: attachment` |
 | `GET /media/<id>` | نفس الملف للعرض العام (تقرأه Meta وقت النشر، بلا مفتاح) |
-| `POST /publish-now` | `{"id"}` → ينشر الريل الآن ويتجاهل موعده، ثم يحذف الملف والسجلات |
-| `POST /schedules/order` | `{"ids":[...]}` → يرتّب الريلز: المواعيد نفسها تُوزّع حسب الترتيب (سحب ريل 26 فوق ريل 29 يتبادل الموعدين) |
+| `GET /thumb/<id>` | غلاف الريل المخزّن في R2 (بلا مفتاح) |
+| `GET /schedules` | لقطة الخادم: `serverTime` والوقت المتبقي وحالة كل ريل (`_schedule_snapshot`) |
+| `POST /schedules` | `{"id","at","timezone"?}` → يحجز الموعد، يزيح التعارض بفاصل 5 دقائق، ويكتب `scheduled` مع مسح آثار المحاولات السابقة |
+| `POST /schedules/order` | `{"ids":[...]}` → توزيع المواعيد نفسها حسب ترتيب الشبكة الجديد |
+| `POST /publish-now` | `{"id"}` → نشر فوري كامل (تجهيز، نشر، تأكيد، تنظيف) بميزانية 90 ثانية |
+| `GET\|POST /publish` | يشغّل نفس دورة cron فوراً ويعيد تقريراً مفصّلاً ويحفظه تحت `/worker/status/lastRun` |
 
-`state` تكون: `queued` → `downloading` (0..92) → `storing` → `ready`، أو `failed`.
+المسارات المحمية (كل شيء ما عدا `/` و`/health` و`/media/<id>` و`/thumb/<id>`)
+تتطلب `X-Api-Key` فقط إذا كان سر `API_TOKEN` مضبوطاً على الـWorker.
 
-`POST /publish-now` لا ينتظر الموعد ولا cron: ينتظر أرشفة الفيديو إن لم تكن
-مكتملة، ينشئ حاوية إنستغرام في نفس اللحظة، ينتظرها حتى تصير `FINISHED`، ثم
-`media_publish` وتأكيد وحذف الملف من R2 وسجلات Firebase — كل ذلك قبل الردّ
-(ميزانية 90 ثانية). إن لم تنتهِ المعالجة عند Meta في المهلة يردّ 202 مع سبب
-واضح، ويبقى السجل `prepared` ليكمل الـcron أو ضغطة تالية بدل الانتهاء الصامت.
+`state` في الأرشفة: `queued → downloading → storing → ready` أو `failed`.
+`ARCHIVE_BUDGET_S=45` و`START_ARCHIVE_WAIT_S=50`: إذا انتهت مهلة انتظار طلب
+المشاركة تُعلَّم المهمة `failed` مؤقتاً إن كانت ما زالت قيد التنفيذ، ليعيد
+التطبيق أو cron طلب الأرشفة بدل أن تبقى `downloading` للأبد. إذا كان الملف
+موجوداً في R2 فعلاً فالحالة الحقيقية `ready`.
 
-`POST /schedules/order` يستقبل معرّفات الريلز بترتيب الشبكة الجديد (من الأعلى
-إلى الأسفل) ولا يغيّر قيم المواعيد: أصغر موعد يذهب لأول ريل، والذي بعده للثاني،
-وهكذا — فسحب ريل 26 نوفمبر فوق ريل 29 نوفمبر يعطي الأول 26 والثاني 29. الموعد
-يعود إلى `scheduled` وتُلغى حاوية Meta المحضّرة لأن أوان النشر تغيّر، فتُحضّر
-حاوية جديدة عند الموعد الجديد. يُرفض الطلب 409 إذا كان أحد الريلز يُنشر الآن أو
-حان موعده أو لو تعارض الترتيب الجديد مع موعد ريل آخر لم يشمله السحب.
+## الروابط المدعومة
 
-## النشر المجدول إلى إنستغرام
+- إنستغرام: `instagram.com/reel|reels|tv/<code>` حيث الكود 5..40 خانة. الـWorker
+  يقبل `/p/` أيضاً للأرشفة المباشرة القديمة، لكن التطبيق يرفضه لأنه بوست وليس
+  ريلز ولا يجدوله.
+- تيك توك: `tiktok.com/@user/video/<id>`، `/v/<id>.html`، `/t/<code>`،
+  و`vm.tiktok.com` / `vt.tiktok.com`. لا بروفايل ولا صوت ولا صفحة عامة.
+- التطبيق يرفض كذلك البروفايلات وصفحات الصوت والصور؛ لا يُحفظ رابط غير قابل
+  للجدولة.
+- تيك توك: Cloudflare لا يحل روابط الصفحة الموقّعة، لذلك يحلّ التطبيق رابط
+  `*.tiktokcdn.com` النظيف من شبكة الهاتف ويرسله في `media`، والـWorker لا يقبل
+  في `media` إلا مضيفات CDN تيك توك. إن غاب `media` يجرب صفحة الفيديو ثم tikwm
+  كاحتياط. إنستغرام يُستخرج رابطه من صفحة embed العامة بلا تسجيل دخول.
 
-- التطبيق يكتب الموعد في Firebase تحت `/schedules/<id>` (منفصل عن سجل الريل
-  حتى لا يمسحه PATCH):
-  `{"at": 1764000000000, "timezone": "Africa/Algiers", "state": "scheduled"}`.
-- `wrangler.jsonc` فيه cron كل دقيقة (`* * * * *`).
-- السلسلة ثابتة ومرتّبة، ولكل خطوة حالتها وحدها؛ لا تبدأ خطوة إلا بعد أن
-  تنتهي التي قبلها بنتيجة (نجاح أو فشل):
+## النشر المجدول
 
-  | الحالة | الخطوة | نتيجتها |
+- المواعيد تحت `/schedules/<id>` منفصلة عن `/reels/<id>` حتى لا يمسحها PATCH.
+  التطبيق لا يكتبها مباشرة؛ يرسل `POST /schedules`، والخادم يملك الموعد والعدّاد.
+- قاعدة المالك (ريل واحد كل يوم 19:00 الجزائر) يطبّقها التطبيق في
+  `ScheduleSlots`؛ الـWorker يفرض فقط مهلة 30 ثانية قبل الموعد وفاصل 5 دقائق بين
+  أي موعدين (`MIN_SLOT_GAP_MS`).
+- السلسلة الثابتة:
+
+  | الحالة | الخطوة | النتيجة |
   | --- | --- | --- |
-  | `scheduled` | انتظار الموعد | `preparing` عند دخول نافذة الـ45 دقيقة |
-  | `preparing` | إنشاء حاوية إنستغرام | `prepared` أو `scheduled` (إعادة) أو `failed` |
-  | `prepared` | انتظار الموعد ثم فحص الحاوية | `publishing` عند `FINISHED` |
-  | `publishing` | `media_publish` | `verifying` أو `prepared` (إعادة) أو `failed` |
-  | `verifying` | `GET /<media_id>` من Graph API | `cleaning` أو `unverified` |
-  | `cleaning` | تأكيد ثانٍ ← حذف R2 ← حذف Firebase | تُحذف السجلات (نهاية ناجحة) |
+  | `scheduled` | انتظار الموعد | `preparing` عند دخول نافذة 45 دقيقة (`PREPARE_LEAD_MS`) |
+  | `preparing` | حجز + إنشاء حاوية إنستغرام | `prepared` أو `scheduled` (إعادة، حتى 10) أو `failed` |
+  | `prepared` | انتظار الموعد ثم فحص الحاوية | `publishing` عند `FINISHED`؛ `ERROR/EXPIRED` → `failed` |
+  | `publishing` | `media_publish` | `verifying` أو `prepared` (إعادة، حتى 5) أو `failed` |
+  | `verifying` | تأكيد المنشور | `cleaning` أو `unverified` بعد 10 محاولات |
+  | `cleaning` | تأكيد ثانٍ ← حذف R2 ← تأكيد الغياب ← حذف Firebase | حذف السجلات (نجاح)، أو `published` مع `cleanupError` بعد 10 محاولات |
 
-- منع التداخل: كل انتقال يُكتب بـ`PUT` مشروط بـ`if-match` (ETag من Firebase)،
-  وكل خطوة تحجز نفسها قبل النداء الخارجي. تشغيلان في نفس اللحظة: الثاني يفشل
-  بـ412 ولا ينشر ولا يحذف شيئاً (مُختبر).
-  سبب `PUT` لا `PATCH`: Firebase RTDB يرفض ترويسة `if-match` على PATCH (يرد
-  400)، فيُقرأ السجل ثم تُدمج الحقول الجديدة فوقه وتُكتب بـ`PUT`؛ التطابق
-  بـ`if-match` يضمن أن السجل لم يتغيّر بين القراءة والكتابة. ولا تكتب أي خطوة
-  بلا ETag.
-- لو انقطع الـWorker بعد `media_publish` لا يعيد النشر أبداً: يسأل الحساب عن
-  آخر منشور أولاً. ولو بقي النشر غير مؤكد (`unverified`) يبقى الملف في R2
-  وسجلات Firebase كما هي — لا حذف بلا تأكيد من إنستغرام.
-- التنظيف: بعد نجاح النشر بتأكيد Graph API ينتظر 5 ثوانٍ، يتأكد مرة أخرى،
-  يحذف `reels/<id>.mp4` من R2، يتأكد أنه غاب (`head`)، ثم يحذف `reels/<id>`
-  و`schedules/<id>` من Firebase. كل ذلك في نفس تشغيل cron.
-- معرّف المنشور من رد `media_publish` الناجح (`publishSource=api`) أو النشر
-  اليدوي من المالك يُعتبر تأكيداً كافياً للتنظيف، حتى لو تعذّرت قراءة المنشور
-  من Graph API بعد النشر: وإلا بقي السجل في `cleaning` وبقي الفيديو وسجلاته
-  في التخزين إلى الأبد. النشر المجدول بلا هذا الدليل يبقى يشترط تأكيد Graph
-  ويتحول إلى `unverified` بدونه.
-- سجل `reels/<id>/archive` يُحدَّث بـ`PATCH` (دمج)، وحالة `ready` نهائية: أي
-  محاولة أرشفة فاشلة بعدها لا ترجعه إلى `failed` ولا تمسح رابطه وحجمه.
-- الوقت ثابت 19:00 بتوقيت الجزائر (`Africa/Algiers` = UTC+1) أي 18:00 UTC.
-- `IG_ACCESS_TOKEN` سرّ في GitHub Actions وليس في `wrangler.jsonc`؛ يحتاج
-  صلاحية `instagram_content_publish`. `IG_USER_ID` و`PUBLIC_BASE_URL` في
-  `vars`.
+- الحالات النهائية: `published` (بعد فشل تنظيف فقط)، `failed`، `unverified`.
+  لا يعيدها cron تلقائياً.
+- منع التداخل: كل انتقال يُقرأ مع ETag ثم يُكتب بـ`PUT` مشروط `if-match`
+  (`_firebase_compare_write`)؛ Firebase RTDB يرفض `if-match` على PATCH (400).
+  تشغيلان متزامنان: الثاني يفشل 412 ولا ينشر ولا يحذف.
+- قفل النشر `worker/publishLock.json`: كتابة مشروطة قبل `media_publish`؛
+  الفاصل التلقائي بين نشرين `PUBLISH_GAP_MS=2min`، والنشر اليدوي
+  (`manualPublish=true`) يتجاوز الفاصل فقط. لا نشر متداخل مع ريل آخر في
+  `publishing/verifying/cleaning`.
+- إن انقطع الـWorker بعد `media_publish`: يبحث في منشورات الحساب، إن وجدها ينتقل
+  إلى `verifying` مع `publishSource=scan`، وإلا ينتظر `PUBLISH_STUCK_MS=10min`
+  ثم `failed`؛ لا يعيد النشر أبداً.
+- **النشر الآن**: `_publish_now` يمسح آثار أي محاولة سابقة (`attempts`,
+  `error`, `mediaId`, `publishedAt`, `publishSource`, حقول التنظيف)، يعلّم
+  `manualPublish=true`، يحجز `prepared` أو `preparing` بكتابة مشروطة، ثم يمشي
+  بالسلسلة عبر `_advance_now` حتى التنظيف (ميزانية 90 ثانية، فحص كل 2.5 ثانية).
+  إن لم تجهز الحاوية يرد 202 مع سبب ويبقى `prepared` بموعد في الماضي.
+- `attempts` لا يُصفَّر عند حجز `publishing`، حتى يتراكم فشل `media_publish` ويصل
+  إلى الحد ويتوقف بدل إعادة المحاولة للأبد.
+- `_stage_prepare` يستخدم CAS، ويعيد قراءة السجل بعد إنشاء الحاوية قبل تثبيت
+  `prepared`؛ لو أُعيدت الجدولة أو حُذف السجل أثناء النداء لا يعيد إنشاءه.
+- `media_publish` الناجح (`publishSource=api`) أو `manualPublish=true` دليل نشر
+  قاطع للتنظيف؛ غيرهما (`scan`) لا يُحذف ملفه إلا إذا أكدت Graph API وجود المنشور.
+  فشل قراءة Graph أو رد "غير موجود" لغير القاطع → إعادة محاولة ثم `unverified`
+  مع إبقاء الملف والملفات. `unverified` لا يُحذف معه شيء أبداً.
 
-## النشر
+## التنظيف بعد النشر
 
-الـWorker يُنشر من GitHub Actions فقط (`.github/workflows/api.yml`)، بدون أي
-تثبيت محلي. أضف الأسرار في المستودع من
-`Settings → Secrets and variables → Actions`:
+- بعد تأكيد النشر (`verifying → cleaning`) ينتظر 5 ثوانٍ (`CLEANUP_DELAY_MS`)،
+  يؤكد مرة أخرى، يحذف `reels/<id>.mp4` من R2، يفحص بـ`head`:
+  - `False` (غاب): يحذف الغلاف `thumbs/<id>` (تحسين)، يكتب
+    `cleanupR2Deleted=true` ثم يحذف `reels/<id>` ثم `schedules/<id>`.
+  - `True` أو `None` (ما زال موجوداً أو تعذّر الفحص): لا تُحذف أي سجلات Firebase؛
+    تُسجَّل `cleanupError` وتُعاد المحاولة (حتى `CLEAN_RETRY_LIMIT=10` ثم
+    `published` مع `cleanupActive=false`).
+- `_forget_reel` يحذف `reels/<id>` أولاً ويتوقف فوراً إن فشل، ثم يحذف
+  `schedules/<id>`. هذا يمنع كتابة حالة التنظيف على سجل موعد محذوف فتُنشئ سجلاً
+  جزئياً بلا `at`/`state`.
+- `_delete_reel` (حذف المستخدم): يرفض 409 أثناء `publishing/verifying/cleaning`؛
+  يحذف R2 (محاولتان) ولا يتابع إلا إذا أكد `_object_exists` أن الملف غاب
+  (`False`)، وإلا يرد 503. لو فشل حذف السجلات بعد نجاح حذف R2 يرد 503 للمحاولة
+  مجدداً.
 
-| السر | من وين تجيبه |
-| --- | --- |
-| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Dashboard → Workers & Pages → Account ID |
-| `CLOUDFLARE_API_TOKEN` | My Profile → API Tokens → Create Token بصلاحيات **Workers Scripts: Edit** و **R2: Edit** |
-| `IG_ACCESS_TOKEN` | توكن إنستغرام طويل الأمد لنفس الحساب، بصلاحية `instagram_content_publish` |
+## النشر والتحقق
 
-بديل للتوكن: `CLOUDFLARE_EMAIL` (بريد حساب Cloudflare) مع `CLOUDFLARE_API_KEY`
-(Global API Key من My Profile → API Tokens → Global API Key). يكفي واحد من
-الخيارين.
+- الـWorker يُنشر من GitHub Actions فقط عبر `.github/workflows/api.yml`
+  (`Deploy Pigeon Reels API` → Run workflow). الخطوات: `uv sync` ثم تشغيل
+  `docs/tools/publish_smoke.py` ثم إنشاء bucket `water` (يُتجاهل إن وُجد) ثم
+  `uv run pywrangler deploy` ثم ضبط سر `IG_ACCESS_TOKEN`.
+- الأسرار المطلوبة في المستودع:
 
-بعدها: Actions → **Deploy Pigeon Reels API** → Run workflow. السكربت ينشئ
-bucket باسم `water` (مرة وحدة) ثم ينشر الـWorker على
-`https://brainrot-pigeon-reels.brainrotpigeon.workers.dev`.
+  | السر | من أين |
+  | --- | --- |
+  | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Dashboard → Workers & Pages → Account ID |
+  | `CLOUDFLARE_API_TOKEN` | API Token بصلاحيات **Workers Scripts: Edit** و **R2: Edit** |
+  | `IG_ACCESS_TOKEN` | توكن إنستغرام طويل الأمد بصلاحية `instagram_content_publish` |
 
-مطلوب تفعيل R2 من لوحة Cloudflare أول مرة (يحتاج بطاقة، والاستخدام المجاني
-10GB تخزين).
+  بديل للـAPI Token: `CLOUDFLARE_EMAIL` + `CLOUDFLARE_API_KEY` (Global API Key).
+- متغيرات `wrangler.jsonc`: `FIREBASE_DB`، `IG_USER_ID`، `PUBLIC_BASE_URL`.
+  `IG_ACCESS_TOKEN` ليس في الملف.
+- اختبار المحاكاة المحلي (بدون شبكة، Firebase/R2/Graph وهمية):
+
+  ```bash
+  # من جذر المشروع
+  python docs/tools/publish_smoke.py
+  # أو من backend/
+  uv run python ../docs/tools/publish_smoke.py
+  ```
+
+  يغطي: السلسلة الكاملة حتى حذف السجلات، الحذف من التطبيق ورفضه أثناء النشر،
+  تشغيلين متزامنين لا ينشران مرتين، إبقاء الملف عند `unverified`، النشر الآن،
+  إعادة الترتيب، ورفض الترتيب أثناء النشر، وتنظيف `publishing` الناجح رغم خطأ
+  قراءة Graph.
+- مطلوب تفعيل R2 من لوحة Cloudflare أول مرة (خطة مجانية 10GB). فيديو الحد
+  الأقصى 48MB.
 
 ## اختياري: قفل الـAPI
 
-إذا أضفت سرّاً للـWorker باسم `API_TOKEN` (Workers → الإعدادات → Variables)
-فسيصير كل طلب يحتاج ترويسة `X-Api-Key` مطابقة، وتضبط نفس القيمة في التطبيق عبر
-`pigeon.archiveToken` في `android/local.properties`. بدون السر تبقى الخدمة
-مفتوحة لكنها تقبل روابط إنستغرام وتيك توك فقط وبحد أقصى 48MB للفيديو.
-
-## ملاحظات
-
-- الروابط المدعومة:
-  - إنستغرام: `instagram.com/reel|reels|p|tv/<code>`.
-  - تيك توك: `tiktok.com/@user/video/<id>` وأي رابط مختصر `vm/vt.tiktok.com`
-    أو `tiktok.com/t/<code>` (يُتبَّع تحويله أولاً).
-  - `POST /reels` يقبل `{"id", "url", "thumbnail"?, "media"?}` حيث `media`
-    رابط CDN تيك توك النظيف الذي حلّه التطبيق.
-- إنستغرام: رابط الفيديو يُستخرج من صفحة `embed` العامة، وبدون تسجيل دخول.
-- تيك توك: Cloudflare لا يستطيع حل روابط تيك توك بنفسه: كل رابط يخرج من
-  صفحة الفيديو هو `*-prime.tiktok.com` موقّع ويحتاج كوكي `tt_chain_token`
-  (يرد 403 حتى من شبكة عادية)، وtikwm يرد على عناوين Cloudflare بحصة يومية
-  مشتركة (`Free Api Limit`). لذلك يحلّ التطبيق الرابط من شبكة الهاتف ويرسل
-  رابط `*.tiktokcdn.com` النظيف (بلا علامة مائية) في حقل `media`، والـWorker
-  ينزّله ويخزنه في R2. الـWorker لا يقبل في `media` إلا مضيفات CDN تيك توك.
-  إن غاب `media` جرّب الـWorker صفحة الفيديو ثم tikwm كاحتياط.
-- إذا حجب المنصّة الطلب من عنوان Cloudflare يفشل السجل بحالة `failed` مع سبب
-  واضح في حقل `error`.
+إذا أضفت سراً للـWorker باسم `API_TOKEN` فكل المسارات المحمية تحتاج ترويسة
+`X-Api-Key` مطابقة، وتضبط نفس القيمة في التطبيق عبر `pigeon.archiveToken` وقت
+البناء. بدون السر تبقى الخدمة مفتوحة لكنها تقبل روابط إنستغرام/تيك توك فقط
+وبالحد الأقصى المذكور.

@@ -60,7 +60,7 @@ ARCHIVE_BUDGET_S = 45
 # انتظار الأرشفة داخل طلب المشاركة: قِصَر المدة يحرّر الطلب بسرعة عند مشاركة
 # عدة فيديوهات وراء بعضها، والباقي يكمله cron من نفس عقدة `archive.json`،
 # فلا يتكدّس رتل الطلبات ولا تنتهي مهلتها.
-START_ARCHIVE_WAIT_S = 30
+START_ARCHIVE_WAIT_S = ARCHIVE_BUDGET_S + 5
 # بعد هذه المدة نعتبر المهمة متوقفة فقط عندما لا يوجد ملف في R2؛ إن وُجد الملف
 # نُصلح الحالة إلى ready بدل إعلان فشل كاذب.
 STALE_JOB_MS = 150_000
@@ -294,6 +294,32 @@ def _stage_of(schedule):
     except Exception:  # noqa: BLE001 - ليس dict
         state = None
     return _clean(state, STAGE_SCHEDULED)
+
+
+def _schedule_reset(at, timezone, scheduled_at, now):
+    """حقول إعادة الجدولة: تمسح كل آثار محاولة نشر سابقة حتى لا يبقى دليل قديم."""
+    return {
+        "at": at,
+        "timezone": timezone or SCHEDULE_TIMEZONE,
+        "state": STAGE_SCHEDULED,
+        "attempts": 0,
+        "error": None,
+        "containerId": None,
+        "stageAt": now,
+        "scheduledAt": scheduled_at,
+        "preparedAt": None,
+        "mediaId": None,
+        "publishedAt": None,
+        "manualPublish": None,
+        "manualAt": None,
+        "publishSource": None,
+        "cleanupAt": None,
+        "cleanupError": None,
+        "cleanupActive": None,
+        "cleanupR2Deleted": None,
+        "cleanupRecordsPresent": None,
+        "updatedAt": now,
+    }
 
 
 def _path_of(raw_url):
@@ -1125,7 +1151,7 @@ class Default(WorkerEntrypoint):
                 {
                     "ok": True,
                     "service": "pigeon-reels",
-                    "version": 13,
+                    "version": 14,
                     "routes": [
                         "POST /reels",
                         "GET /reels/<id>",
@@ -1282,14 +1308,40 @@ class Default(WorkerEntrypoint):
         # مهلتها وفشلت المشاركة. من لم تكتمل أرشفتها يُرجع 202 فوراً، ويختار
         # التطبيق موعداً، ويكمل cron الأرشفة من عقدة `archive.json` نفسها قبل
         # الموعد بوقت كافٍ — فلا يضيع شيء ولا يتصادم طلبان.
+        timed_out = False
         try:
             await asyncio.wait_for(job, START_ARCHIVE_WAIT_S)
+        except asyncio.TimeoutError:
+            timed_out = True
         except BaseException:  # noqa: BLE001 - نكمل بالحالة المسجلة
             pass
 
         stored = await _object_exists(self.env, self._key(reel_id))
         if stored is True:
             return _json({"ok": True, "id": reel_id, "state": "ready"}, status=202)
+
+        if timed_out:
+            # المهمة أُلغيت عند المهلة قبل كتابة النتيجة: نعلّمها فاشلة حتى
+            # يعيد التطبيق أو cron طلب الأرشفة بدل أن تبقى downloading للأبد.
+            archive = await _firebase_get(db, f"reels/{reel_id}/archive.json")
+            if isinstance(archive, dict) and _clean(archive.get("state")) in (
+                "queued",
+                "downloading",
+                "storing",
+            ):
+                try:
+                    await _firebase_patch(
+                        db,
+                        f"reels/{reel_id}/archive.json",
+                        {
+                            "state": "failed",
+                            "progress": 0,
+                            "error": "the archive timed out; retry from the app",
+                            "updatedAt": int(time.time() * 1000),
+                        },
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
 
         return _json({"ok": True, "id": reel_id, "state": "queued"}, status=202)
 
@@ -1776,17 +1828,9 @@ class Default(WorkerEntrypoint):
             if not moved:
                 break
 
-        payload = {
-            "at": settled,
-            "timezone": timezone or SCHEDULE_TIMEZONE,
-            "state": STAGE_SCHEDULED,
-            "attempts": 0,
-            "error": None,
-            "containerId": None,
-            "stageAt": 0,
-            "scheduledAt": now,
-            "updatedAt": now,
-        }
+        payload = _schedule_reset(
+            settled, timezone or SCHEDULE_TIMEZONE, now, now
+        )
         status = await _firebase_patch(
             db, f"schedules/{schedule_id}.json", payload
         )
@@ -1891,7 +1935,9 @@ class Default(WorkerEntrypoint):
 
         db = self._db()
         now = int(time.time() * 1000)
-        schedules = await _firebase_get(db, "schedules.json") or {}
+        schedules, schedules_etag = await _firebase_read(db, "schedules.json")
+        if schedules is None:
+            schedules = {}
         if not isinstance(schedules, dict):
             return _error("the /schedules node is not an object", 502)
 
@@ -1961,20 +2007,19 @@ class Default(WorkerEntrypoint):
         result = {}
         for index, clean_id in enumerate(kept_ids):
             entry = entries[clean_id]
-            payload[clean_id] = {
-                "at": times[index],
-                "timezone": _clean(entry.get("timezone"), SCHEDULE_TIMEZONE),
-                "state": STAGE_SCHEDULED,
-                "attempts": 0,
-                "error": None,
-                "containerId": None,
-                "stageAt": 0,
-                "scheduledAt": _int_of(entry, "scheduledAt") or now,
-                "updatedAt": now,
-            }
+            payload[clean_id] = _schedule_reset(
+                times[index],
+                _clean(entry.get("timezone"), SCHEDULE_TIMEZONE),
+                _int_of(entry, "scheduledAt") or now,
+                now,
+            )
             result[clean_id] = times[index]
 
-        status = await _firebase_patch(db, "schedules.json", payload)
+        status = await _firebase_compare_write(
+            db, "schedules.json", schedules_etag, schedules, payload
+        )
+        if status == 412:
+            return _error("the schedule list changed, try again", 409)
         if status != 200:
             return _error("could not save the new order (firebase %d)" % status, 502)
 
@@ -2015,7 +2060,7 @@ class Default(WorkerEntrypoint):
         db = self._db()
         now = int(time.time() * 1000)
         path = f"schedules/{schedule_id}.json"
-        current, _etag = await _firebase_read(db, path)
+        current, etag = await _firebase_read(db, path)
         if not isinstance(current, dict):
             return _error("this reel has no schedule on the server", 404)
 
@@ -2038,47 +2083,104 @@ class Default(WorkerEntrypoint):
                     "the reel could not be archived yet, try again", 503
                 )
 
-        # 2) حاوية إنستغرام: تُنشأ الآن، لا تُترك لخطوة التجهيز المجدولة.
+        original_at = _int_of(current, "at")
+        moment = int(time.time() * 1000)
+        # تمسح آثار أي محاولة سابقة وتعلّم النشر اليدوي؛ manualPublish دليل
+        # نشر قاطع لاحقاً، فلا يجوز أن يبقى من محاولة فشلت ثم أُعيدت الجدولة.
+        manual_fields = {
+            "at": moment,
+            "attempts": 0,
+            "error": None,
+            "mediaId": None,
+            "publishedAt": None,
+            "publishSource": None,
+            "cleanupAt": None,
+            "cleanupError": None,
+            "cleanupActive": None,
+            "cleanupR2Deleted": None,
+            "cleanupRecordsPresent": None,
+            "manualPublish": True,
+            "manualAt": moment,
+        }
+
         container_id = _clean(current.get("containerId"))
-        if not container_id:
+        if container_id:
+            # 2أ) حاوية جاهزة: نحجز السجل كتابةً مشروطة قبل لمس إنستغرام.
+            if not await self._claim(
+                db, path, etag, current, STAGE_PREPARED, manual_fields
+            ):
+                return _error("this reel is being published right now", 409)
+        else:
+            # 2ب) لا حاوية: نحجز خطوة التجهيز أولاً حتى لا تنشأ حاويتان
+            # لضغطتين متزامنتين، ثم ننشئ الحاوية ونثبّت النتيجة بشرط ETag.
+            if not await self._claim(
+                db, path, etag, current, STAGE_PREPARING, manual_fields
+            ):
+                return _error("this reel is being published right now", 409)
+
             container_id, error = await self._prepare_container(schedule_id)
-            if not container_id:
-                await _firebase_patch(
-                    db,
-                    path,
-                    {"error": error, "updatedAt": int(time.time() * 1000)},
-                )
+            moment = int(time.time() * 1000)
+            fresh, fresh_etag = await _firebase_read(db, path)
+            if not isinstance(fresh, dict) or _stage_of(fresh) != STAGE_PREPARING:
                 return _json(
                     {
                         "ok": False,
                         "id": schedule_id,
-                        "state": state,
-                        "error": error or "instagram did not return a container id",
-                        "serverTime": int(time.time() * 1000),
+                        "state": (
+                            _stage_of(fresh)
+                            if isinstance(fresh, dict)
+                            else STAGE_SCHEDULED
+                        ),
+                        "error": "the reel changed on the server while preparing; try again",
+                        "serverTime": moment,
+                        "remainingMs": 0,
+                    },
+                    status=409,
+                )
+
+            if not container_id:
+                error = error or "instagram did not return a container id"
+                attempts = _int_of(fresh, "attempts") + 1
+                restore = {
+                    "state": STAGE_SCHEDULED,
+                    "at": original_at if original_at > 0 else moment,
+                    "attempts": attempts,
+                    "error": error,
+                    "stageAt": moment,
+                    "updatedAt": moment,
+                    "manualPublish": None,
+                    "manualAt": None,
+                }
+                if attempts >= PREPARE_RETRY_LIMIT:
+                    restore["state"] = STAGE_FAILED
+                await _firebase_compare_write(db, path, fresh_etag, fresh, restore)
+                return _json(
+                    {
+                        "ok": False,
+                        "id": schedule_id,
+                        "state": restore["state"],
+                        "error": error,
+                        "serverTime": moment,
                         "remainingMs": 0,
                     },
                     status=503,
                 )
 
-        # 3) العدّاد يُلغى: الموعد صار الآن، و"انشر الآن" يعلَّم على السجل.
-        moment = int(time.time() * 1000)
-        status = await _firebase_patch(
-            db,
-            path,
-            {
-                "at": moment,
-                "state": STAGE_PREPARED,
-                "containerId": container_id,
-                "attempts": 0,
-                "error": None,
-                "stageAt": 0,
-                "manualPublish": True,
-                "manualAt": moment,
-                "updatedAt": moment,
-            },
-        )
-        if status != 200:
-            return _error("could not start the publish (firebase %d)" % status, 502)
+            manual_fields["at"] = moment
+            manual_fields["manualAt"] = moment
+            if not await self._claim(
+                db,
+                path,
+                fresh_etag,
+                fresh,
+                STAGE_PREPARED,
+                {
+                    **manual_fields,
+                    "containerId": container_id,
+                    "preparedAt": moment,
+                },
+            ):
+                return _error("this reel is being published right now", 409)
 
         # 4) النشر ثم التأكيد ثم الحذف والتنظيف، كلها قبل الردّ.
         state, error = await self._advance_now(db, schedule_id)
@@ -2152,9 +2254,12 @@ class Default(WorkerEntrypoint):
             if state in final:
                 break
 
-            state, error = await self._advance(
-                db, schedule_id, current, int(time.time() * 1000)
-            )
+            try:
+                state, error = await self._advance(
+                    db, schedule_id, current, int(time.time() * 1000)
+                )
+            except Exception as exc:  # noqa: BLE001 - نعيد الخطأ بدل 500 غامض
+                return state, _describe(exc)[:300]
             if state in final:
                 break
             if error in (ARCHIVE_WAIT, PUBLISH_BUSY):
@@ -2191,14 +2296,75 @@ class Default(WorkerEntrypoint):
                 return False
         return True
 
-    async def _lock_publish(self, db, schedule_id, started):
-        """يحجز خانة النشر لهذا الريل، فيمنع بدء نشر ريل آخر قبله مباشرة."""
+    async def _acquire_publish_lock(self, db, schedule_id, now, ignore_gap=False):
+        """يحجز خانة النشر بكتابة مشروطة (ETag) قبل أي نداء لإنستغرام.
+
+        لو حاول ريلان البدء في نفس اللحظة ينجح أحدهما ويردّ الثاني 412
+        فيُعتبر مشغولاً ولا ينشر. الـPUT بلا شرط كان يسمح للاثنين بالكتابة
+        فوق بعضهما ثم النشر معاً.
+        """
+        lock, etag = await _firebase_read(db, PUBLISH_LOCK_PATH)
+        if not etag:
+            return False
+
+        if isinstance(lock, dict):
+            busy_id = _safe_id(lock.get("id"))
+            locked_at = _int_of(lock, "at")
+            if busy_id and busy_id != schedule_id and locked_at > 0:
+                age = now - locked_at
+                # النشر اليدوي يتجاوز فاصل الدقيقتين، لكن لا يتجاوز قفلاً
+                # أُخذ للتوّ لريل آخر قبل أن يسجّل حالته publishing.
+                if ignore_gap:
+                    # حارس قصير فقط: يمنع خطف قفل أخذه تشغيل آخر قبل لحظات
+                    # (قبل أن يكتب publishing)، ولا يمنع المالك من النشر اليدوي
+                    # مباشرة بعد نشر سابق.
+                    if 0 <= age < 3_000:
+                        return False
+                elif age < PUBLISH_GAP_MS:
+                    return False
+
+        schedules = await _firebase_get(db, "schedules.json") or {}
+        if isinstance(schedules, dict):
+            for other_id, other in schedules.items():
+                if _safe_id(other_id) == schedule_id or not isinstance(other, dict):
+                    continue
+                if _stage_of(other) in (
+                    STAGE_PUBLISHING,
+                    STAGE_VERIFYING,
+                    STAGE_CLEANING,
+                ):
+                    return False
+
+        status = await _firebase_compare_write(
+            db,
+            PUBLISH_LOCK_PATH,
+            etag,
+            lock if isinstance(lock, dict) else {},
+            {"id": schedule_id, "at": now},
+        )
+        return status == 200
+
+    async def _release_publish_lock(self, db, schedule_id):
+        """يحرّر القفل إذا كان ما زال باسم هذا الريل (بعد فشل الحجز).
+
+        كتابة مشروطة أيضاً: لو أخذه ريل آخر في نفس اللحظة لا نمسح قفله.
+        """
         try:
-            await _firebase_put(
-                db, PUBLISH_LOCK_PATH, {"id": schedule_id, "at": started}
-            )
-        except Exception as exc:  # noqa: BLE001 - القفل تحسين، وليس شرطاً للنشر
-            print(f"pigeon publish lock failed: {exc}")
+            lock, etag = await _firebase_read(db, PUBLISH_LOCK_PATH)
+            if (
+                etag
+                and isinstance(lock, dict)
+                and _safe_id(lock.get("id")) == schedule_id
+            ):
+                await _firebase_compare_write(
+                    db,
+                    PUBLISH_LOCK_PATH,
+                    etag,
+                    lock,
+                    {"id": "", "at": 0},
+                )
+        except Exception:  # noqa: BLE001 - تحرير القفل تحسين
+            pass
 
     async def _advance(self, db, schedule_id, schedule, now):
         """خطوة واحدة لهذا الموعد، حسب حالته وحدها.
@@ -2279,10 +2445,10 @@ class Default(WorkerEntrypoint):
             return state, None
 
         if _clean(current.get("containerId")):
-            moment = int(time.time() * 1000)
-            await _firebase_patch(
-                db, path, {"state": STAGE_PREPARED, "error": None, "updatedAt": moment}
-            )
+            if not await self._claim(
+                db, path, etag, current, STAGE_PREPARED, {"error": None}
+            ):
+                return state, None
             return STAGE_PREPARED, None
 
         # الملف ليس في R2 بعد: ننتظر الأرشفة، وهذه ليست محاولة فاشلة.
@@ -2296,51 +2462,44 @@ class Default(WorkerEntrypoint):
 
         container_id, error = await self._prepare_container(schedule_id)
         moment = int(time.time() * 1000)
+        fresh, fresh_etag = await _firebase_read(db, path)
+        if not isinstance(fresh, dict) or _stage_of(fresh) != STAGE_PREPARING:
+            # حُذف السجل أو أُعيدت جدولته أثناء النداء الخارجي: لا نعيد إنشاءه.
+            return (
+                _stage_of(fresh) if isinstance(fresh, dict) else STAGE_SCHEDULED
+            ), None
 
         if error is None and container_id:
-            await _firebase_patch(
+            if not await self._claim(
                 db,
                 path,
+                fresh_etag,
+                fresh,
+                STAGE_PREPARED,
                 {
-                    "state": STAGE_PREPARED,
                     "containerId": container_id,
                     "preparedAt": moment,
                     "attempts": 0,
                     "error": None,
-                    "stageAt": moment,
-                    "updatedAt": moment,
                 },
-            )
+            ):
+                return STAGE_PREPARING, None
             return STAGE_PREPARED, None
 
-        attempts = _int_of(current, "attempts") + 1
+        attempts = _int_of(fresh, "attempts") + 1
         error = error or "instagram did not return a container id"
-        if attempts >= PREPARE_RETRY_LIMIT:
-            await _firebase_patch(
-                db,
-                path,
-                {
-                    "state": STAGE_FAILED,
-                    "attempts": attempts,
-                    "error": error,
-                    "stageAt": moment,
-                    "updatedAt": moment,
-                },
-            )
-            return STAGE_FAILED, error
-
-        await _firebase_patch(
-            db,
-            path,
-            {
-                "state": STAGE_SCHEDULED,
-                "attempts": attempts,
-                "error": error,
-                "stageAt": moment,
-                "updatedAt": moment,
-            },
-        )
-        return STAGE_SCHEDULED, error
+        new_state = STAGE_FAILED if attempts >= PREPARE_RETRY_LIMIT else STAGE_SCHEDULED
+        payload = {
+            "state": new_state,
+            "attempts": attempts,
+            "error": error,
+            "stageAt": moment,
+            "updatedAt": moment,
+        }
+        status = await _firebase_compare_write(db, path, fresh_etag, fresh, payload)
+        if status != 200:
+            return STAGE_PREPARING, None
+        return new_state, error
 
     async def _prepare_container(self, schedule_id):
         """ينشئ الحاوية فقط. يرجّع (container_id, error) ولا يكتب في Firebase."""
@@ -2371,15 +2530,19 @@ class Default(WorkerEntrypoint):
         token = _ig_token(self.env)
         if not token:
             moment = int(time.time() * 1000)
-            await _firebase_patch(
+            status = await _firebase_compare_write(
                 db,
                 path,
+                etag,
+                current,
                 {
                     "state": STAGE_FAILED,
                     "error": "IG_ACCESS_TOKEN is not configured",
                     "updatedAt": moment,
                 },
             )
+            if status != 200:
+                return state, None
             return STAGE_FAILED, "IG_ACCESS_TOKEN is not configured"
 
         user_id = _ig_user(self.env)
@@ -2401,24 +2564,32 @@ class Default(WorkerEntrypoint):
             if moment - stage_at < PUBLISH_STUCK_MS:
                 return state, None
             error = "publishing was interrupted; check Instagram before retrying"
-            await _firebase_patch(
+            status = await _firebase_compare_write(
                 db,
                 path,
+                etag,
+                current,
                 {"state": STAGE_FAILED, "error": error, "updatedAt": moment},
             )
+            if status != 200:
+                return state, None
             return STAGE_FAILED, error
 
         container_id = _clean(current.get("containerId"))
         if not container_id:
-            await _firebase_patch(
+            status = await _firebase_compare_write(
                 db,
                 path,
+                etag,
+                current,
                 {
                     "state": STAGE_SCHEDULED,
                     "error": "the Instagram container id is missing",
                     "updatedAt": moment,
                 },
             )
+            if status != 200:
+                return state, None
             return STAGE_SCHEDULED, "the Instagram container id is missing"
 
         # 2أ) لا ننشر إلا حاوية FINISHED: الحاوية ما زالت تنزّل الفيديو.
@@ -2432,16 +2603,22 @@ class Default(WorkerEntrypoint):
             payload = {"attempts": attempts, "error": error, "updatedAt": moment}
             if attempts >= SCHEDULE_RETRY_LIMIT:
                 payload["state"] = STAGE_FAILED
-            await _firebase_patch(db, path, payload)
+            status = await _firebase_compare_write(db, path, etag, current, payload)
+            if status != 200:
+                return state, None
             return _clean(payload.get("state"), state), error
 
         if status_code in ("ERROR", "EXPIRED"):
             error = f"instagram container {status_code.lower()}: {status_text}"[:300]
-            await _firebase_patch(
+            status = await _firebase_compare_write(
                 db,
                 path,
+                etag,
+                current,
                 {"state": STAGE_FAILED, "error": error, "updatedAt": moment},
             )
+            if status != 200:
+                return state, None
             return STAGE_FAILED, error
 
         if status_code != "FINISHED":
@@ -2450,26 +2627,31 @@ class Default(WorkerEntrypoint):
             if attempts >= SCHEDULE_RETRY_LIMIT:
                 payload["state"] = STAGE_FAILED
                 payload["error"] = "instagram did not finish processing the video"
-            await _firebase_patch(db, path, payload)
+            status = await _firebase_compare_write(db, path, etag, current, payload)
+            if status != 200:
+                return state, None
             return _clean(payload.get("state"), state), payload.get("error")
 
         # 2ب) ريل واحد ينشر في المرة: لا نبدأ media_publish وريل آخر ينشر أو
         # يتحقق أو ينظف، ولا قبل مدة كافية من بدء نشر الريل السابق. النشر اليدوي
         # (manualPublish) يتجاوز الفاصل الزمني فقط، لا التداخل مع نشر جارٍ.
         manual = _truthy(current.get("manualPublish"))
-        if not await self._publish_slot_free(
-            db, schedule_id, moment, ignore_gap=manual
+        started = int(time.time() * 1000)
+        # 2ب) قفل النشر أولاً وبكتابة مشروطة: تشغيلان على ريلين مختلفين
+        # لا يستطيعان تجاوز القفل معاً، فيُنشر ريل واحد فقط في المرة.
+        if not await self._acquire_publish_lock(
+            db, schedule_id, started, ignore_gap=manual
         ):
             return state, PUBLISH_BUSY
 
-        # 2ج) نحجز خطوة النشر قبل النداء الخارجي نفسه.
+        # 2ج) نحجز خطوة النشر قبل النداء الخارجي نفسه. لا نُصفّر attempts هنا:
+        # عدّاد فشل media_publish يجب أن يتراكم بين المحاولات حتى يتوقف،
+        # وتصفيره كان يجعل الرقم ثابتاً ويعيد المحاولة إلى الأبد.
         if not await self._claim(
-            db, path, etag, current, STAGE_PUBLISHING, {"error": None, "attempts": 0}
+            db, path, etag, current, STAGE_PUBLISHING, {"error": None}
         ):
-            return state, None
-
-        started = int(time.time() * 1000)
-        await self._lock_publish(db, schedule_id, started)
+            await self._release_publish_lock(db, schedule_id)
+            return state, PUBLISH_BUSY
         media_id = None
         error = None
         try:
@@ -2494,14 +2676,20 @@ class Default(WorkerEntrypoint):
             # من نجاح النشر، لا مع cron لاحق.
             return await self._stage_verify(db, schedule_id)
 
-        attempts = _int_of(current, "attempts") + 1
         error = error or "media_publish returned no id"
+        # نقرأ السجل من جديد بعد النداء الخارجي حتى لا نكتب فوق تغيير سبقنا.
+        fresh, fresh_etag = await _firebase_read(db, path)
+        if not isinstance(fresh, dict) or _stage_of(fresh) != STAGE_PUBLISHING:
+            return state, error
+        attempts = _int_of(fresh, "attempts") + 1
         payload = {"attempts": attempts, "error": error, "updatedAt": moment}
         if attempts >= PUBLISH_RETRY_LIMIT:
             payload["state"] = STAGE_FAILED
         else:
             payload["state"] = STAGE_PREPARED
-        await _firebase_patch(db, path, payload)
+        status = await _firebase_compare_write(db, path, fresh_etag, fresh, payload)
+        if status != 200:
+            return state, error
         return _clean(payload.get("state"), state), error
 
     async def _enter_verifying(
@@ -2559,6 +2747,10 @@ class Default(WorkerEntrypoint):
         confirmed = await self._published_confirmed(current, media_id, token)
 
         if confirmed is True:
+            published_at = _int_of(current, "publishedAt") or moment
+            # كل حقول التنظيف تُكتب في الحجز نفسه (كتابة مشروطة واحدة): كتابة
+            # PATCH بعد الحجز كانت قد تُعيد إنشاء سجل الموعد لو كان تشغيل آخر
+            # أنهى التنظيف وحذف السجلات في تلك اللحظة.
             if not await self._claim(
                 db,
                 path,
@@ -2568,6 +2760,7 @@ class Default(WorkerEntrypoint):
                 {
                     "error": None,
                     "attempts": 0,
+                    "cleanupAt": published_at + CLEANUP_DELAY_MS,
                     "cleanupError": None,
                     "cleanupActive": True,
                     "cleanupR2Deleted": False,
@@ -2575,19 +2768,6 @@ class Default(WorkerEntrypoint):
                 },
             ):
                 return state, None
-            published_at = _int_of(current, "publishedAt") or moment
-            await _firebase_patch(
-                db,
-                path,
-                {
-                    "cleanupAt": published_at + CLEANUP_DELAY_MS,
-                    "stageAt": moment,
-                    "cleanupActive": True,
-                    "cleanupR2Deleted": False,
-                    "cleanupRecordsPresent": True,
-                    "updatedAt": moment,
-                },
-            )
             return await self._stage_clean(db, schedule_id)
 
         attempts = _int_of(current, "attempts") + 1
@@ -2629,14 +2809,17 @@ class Default(WorkerEntrypoint):
             confirmed = await _ig_media_exists(_ig_user(self.env), token, media_id)
             if confirmed is True:
                 return True
-            proof = (
+            # دليل قاطع: معرّف من رد media_publish نفسه أو نشر يدوي من المالك.
+            # غيرهما (معرّف من البحث في الحساب) لا يُحذف ملفه إلا إذا أكدت Graph
+            # وجوده؛ فشل القراءة أو رد "غير موجود" يعني إعادة المحاولة لا الحذف.
+            if (
                 _clean(schedule.get("publishSource")) == "api"
                 or _truthy(schedule.get("manualPublish"))
-            )
-            if confirmed is False and not proof:
-                return False
+            ):
+                return True
+            return False
 
-        return _int_of(schedule, "publishedAt") > 0
+        return False
 
     async def _stage_clean(self, db, schedule_id):
         """الخطوة 4: حذف الملف من R2 ثم كل معلومات الريل من Firebase.
@@ -2707,9 +2890,15 @@ class Default(WorkerEntrypoint):
                 db, path, current, "could not delete the archived file: %s" % _describe(exc)[:200]
             )
 
-        if await _object_exists(self.env, key) is True:
+        exists = await _object_exists(self.env, key)
+        if exists is True:
             return await self._clean_failed(
                 db, path, current, "the archived file is still in R2 after delete"
+            )
+        if exists is None:
+            # لا نحذف السجلات إذا لم نستطع التأكد أن الفيديو غاب فعلاً.
+            return await self._clean_failed(
+                db, path, current, "could not confirm the archived file was deleted"
             )
 
         # غلاف R2 إضافي: نزيله مع الفيديو حتى لا يبقى أثر للريل في التخزين.
@@ -2731,17 +2920,28 @@ class Default(WorkerEntrypoint):
 
         # 4د) بعد التأكد من الحذف فقط: تُمسح معلومات الريل كاملة من Firebase.
         if not await self._forget_reel(db, schedule_id):
-            await _firebase_patch(
-                db,
-                path,
-                {
-                    "cleanupR2Deleted": True,
-                    "cleanupRecordsPresent": True,
-                    "cleanupError": "the file is gone but the database records are still there",
-                    "updatedAt": int(time.time() * 1000),
-                },
-            )
-            return STAGE_CLEANING, "the file is gone but the database records are still there"
+            # تشغيل تنظيف آخر قد يكون مسح السجل في هذه اللحظة؛ لا نعيد إنشاء
+            # سجل موعد جزئي بلا at/state بإعادة كتابة حالة التنظيف عليه.
+            still = await _firebase_get(db, path)
+            if not isinstance(still, dict):
+                return STAGE_PUBLISHED, None
+            error = "the file is gone but the database records are still there"
+            attempts = _int_of(current, "attempts") + 1
+            moment = int(time.time() * 1000)
+            payload = {
+                "cleanupR2Deleted": True,
+                "cleanupRecordsPresent": True,
+                "cleanupError": error,
+                "attempts": attempts,
+                "updatedAt": moment,
+            }
+            if attempts >= CLEAN_RETRY_LIMIT:
+                payload["state"] = STAGE_PUBLISHED
+                payload["cleanupActive"] = False
+                await _firebase_patch(db, path, payload)
+                return STAGE_PUBLISHED, error
+            await _firebase_patch(db, path, payload)
+            return STAGE_CLEANING, error
         return STAGE_PUBLISHED, None
 
     async def _clean_failed(self, db, path, current, error):
@@ -2776,22 +2976,26 @@ class Default(WorkerEntrypoint):
         return STAGE_CLEANING, error
 
     async def _forget_reel(self, db, reel_id):
-        """يحذف سجل الريل كاملاً (عنوانه وروابطه وغلافه) وموعده من Firebase."""
+        """يحذف سجل الريل كاملاً (عنوانه وروابطه وغلافه) وموعده من Firebase.
+
+        الترتيب مقصود: سجل الريل أولاً ثم الموعد. لو فشل حذف سجل الريل نتوقف
+        ولا نحذف الموعد، لأن `_stage_clean` تكتب حالة التنظيف على سجل الموعد
+        لإعادة المحاولة؛ حذفه ثم إعادة كتابته جزئياً يخلق موعداً بلا وقت ولا
+        حالة يبقى في Firebase إلى الأبد.
+        """
         clean_id = _safe_id(reel_id)
         if not clean_id:
             return False
-        ok = True
         for path in (f"reels/{clean_id}.json", f"schedules/{clean_id}.json"):
             try:
                 status = await _firebase_delete(db, path)
             except Exception as exc:  # noqa: BLE001
-                ok = False
                 print(f"pigeon cleanup {path} failed: {exc}")
-                continue
+                return False
             if status not in (200, 204):
-                ok = False
                 print(f"pigeon cleanup {path} -> HTTP {status}")
-        return ok
+                return False
+        return True
 
     async def _delete_reel(self, reel_id):
         """حذف ريل مجدول من التطبيق: ملف R2 أولاً ثم سجلات Firebase.
@@ -2820,6 +3024,7 @@ class Default(WorkerEntrypoint):
         last_error = None
         # محاولتان: حذف R2 قد يفشل عابراً، والريل المحذوف لا يجوز أن يبقى
         # محفوظاً بسبب خطأ لحظي.
+        exists = True
         for attempt in range(2):
             if attempt:
                 await asyncio.sleep(0.6)
@@ -2828,20 +3033,24 @@ class Default(WorkerEntrypoint):
                 last_error = None
             except Exception as exc:  # noqa: BLE001
                 last_error = _describe(exc)[:200]
-            if await _object_exists(self.env, key) is not True:
+            exists = await _object_exists(self.env, key)
+            if exists is False:
                 break
-        if last_error:
+        if exists is True:
+            detail = ": %s" % last_error if last_error else ""
             return _json(
                 {
                     "ok": False,
-                    "error": "could not delete the archived file: %s" % last_error,
+                    "error": "the archived file is still in R2" + detail,
                 },
                 status=503,
             )
-
-        if await _object_exists(self.env, key) is True:
+        if exists is None:
             return _json(
-                {"ok": False, "error": "the archived file is still in R2"},
+                {
+                    "ok": False,
+                    "error": "could not confirm the archived file was deleted; try again",
+                },
                 status=503,
             )
 

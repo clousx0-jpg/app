@@ -49,13 +49,16 @@ jobs:
       - name: 4. Install the Python Worker toolchain
         run: uv sync
 
-      - name: 5. Create the R2 bucket (kept if it already exists)
+      - name: 5. Run the publish smoke test
+        run: uv run python ../docs/tools/publish_smoke.py
+
+      - name: 6. Create the R2 bucket (kept if it already exists)
         continue-on-error: true
         run: npx --yes wrangler@4 r2 bucket create water
 
-      - name: 6. Deploy the Worker
+      - name: 7. Deploy the Worker
         run: uv run pywrangler deploy
 
-      - name: 7. Store the Instagram publishing token
+      - name: 8. Store the Instagram publishing token
         if: env.IG_ACCESS_TOKEN != ''
         run: printf '%s' "$IG_ACCESS_TOKEN" | npx --yes wrangler@4 secret put IG_ACCESS_TOKEN

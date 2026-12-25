@@ -1,11 +1,14 @@
 """محاكاة محلية لسلسلة النشر: Firebase وR2 وGraph API وهمية، بلا شبكة.
 
-تشغيل: python backend/src/_smoke.py (ثم يُحذف الملف).
+تشغيل من جذر المشروع أو من backend/ (تستخدمه أيضاً مهمة النشر في GitHub):
+    python docs/tools/publish_smoke.py
+    cd backend && uv run python ../docs/tools/publish_smoke.py
 """
 
 import asyncio
 import importlib.util
 import json
+import pathlib
 import sys
 import types
 import time
@@ -186,7 +189,8 @@ class Env:
 
 
 async def main():
-    spec = importlib.util.spec_from_file_location("pigeon_entry", "backend/src/entry.py")
+    entry_path = pathlib.Path(__file__).resolve().parents[2] / "backend" / "src" / "entry.py"
+    spec = importlib.util.spec_from_file_location("pigeon_entry", str(entry_path))
     entry = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(entry)
 

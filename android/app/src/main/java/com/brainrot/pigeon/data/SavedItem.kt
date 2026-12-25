@@ -87,6 +87,7 @@ data class SavedItem(
     /** الريل يدخل في السحب وإعادة الترتيب فقط إن كان مجدولاً وليس في طريق النشر. */
     fun canReorder(): Boolean {
         val slot = schedule ?: return false
-        return slot.at > 0L && !slot.isPublishing
+        return slot.canEditSchedule &&
+            slot.at > System.currentTimeMillis() + ScheduleSlots.MIN_LEAD_MS
     }
 }
